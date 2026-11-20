@@ -7,6 +7,7 @@ import (
 	kividbv1alpha1 "github.com/kividbio/kividb-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -88,5 +89,57 @@ func TestAgentNetworkPolicyOnlyWhenAsked(t *testing.T) {
 	}
 	if err := r.List(ctx, &list, client.InNamespace(c.Namespace)); err != nil || len(list.Items) != 1 || list.Items[0].Name != "demo-agent" {
 		t.Fatalf("on: %v %v", list.Items, err)
+	}
+}
+
+// With the option turned off, the policies the operator made are removed,
+// and no other NetworkPolicy: not one of the user's that happens to carry
+// the label, the name, or an owner of another kind.
+func TestRemoveAgentNetworkPolicies(t *testing.T) {
+	c := testCluster("demo")
+	c.UID = "uid-demo"
+	controls := true
+	user := []client.Object{
+		// The user's own, in the cluster's namespace.
+		&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "deny-all", Namespace: c.Namespace}},
+		// The operator's label and the right name, but no owner.
+		&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "other-agent", Namespace: c.Namespace,
+			Labels: map[string]string{"app.kubernetes.io/managed-by": managedByValue}}},
+		// Controlled by a KividbCluster, but not named after it.
+		&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "extra", Namespace: c.Namespace,
+			Labels:          map[string]string{"app.kubernetes.io/managed-by": managedByValue},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(c, kividbv1alpha1.GroupVersion.WithKind("KividbCluster"))}}},
+		// Named like one, owned by something else.
+		&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "demo-agent", Namespace: "elsewhere",
+			Labels:          map[string]string{"app.kubernetes.io/managed-by": managedByValue},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "demo", UID: "u", Controller: &controls}}}},
+	}
+	r := shardedReconciler(t, append([]client.Object{c}, user...)...)
+	ctx := context.Background()
+	r.AgentNetworkPolicy = true
+	r.AgentPeers = []AgentPeer{{Namespace: "ops", Labels: map[string]string{"a": "b"}}}
+	if err := r.reconcileAgentNetworkPolicy(ctx, c, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := RemoveAgentNetworkPolicies(ctx, r.Client, nil)
+	if err != nil || len(removed) != 1 || removed[0] != c.Namespace+"/demo-agent" {
+		t.Fatalf("removed %v, %v", removed, err)
+	}
+	var list networkingv1.NetworkPolicyList
+	if err := r.List(ctx, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != len(user) {
+		t.Fatalf("left %d NetworkPolicies, want the user's %d", len(list.Items), len(user))
+	}
+	for _, np := range list.Items {
+		if np.Namespace == c.Namespace && np.Name == "demo-agent" {
+			t.Fatal("the operator's policy is left")
+		}
+	}
+	// Limited to the watched namespaces, and nothing left to remove.
+	if removed, err := RemoveAgentNetworkPolicies(ctx, r.Client, []string{c.Namespace}); err != nil || len(removed) != 0 {
+		t.Fatalf("second run removed %v, %v", removed, err)
 	}
 }

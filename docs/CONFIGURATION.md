@@ -395,35 +395,58 @@ release namespace). The operator creates it at its first start. The GUI
 mounts the same Secret and derives each cluster's token as the operator
 does.
 
-**Upgrading from 0.7.1 or earlier.** Until 0.7.2 one token, the
-`agent-token` of the operator's Secret, was copied into every cluster's
-auth Secret. On its first start 0.7.2 gives the operator's Secret a new,
-random `token-key` (not one made from the old token, which was in every
-cluster's namespace), and on each cluster's next reconcile writes that
-cluster's own token into its auth Secret, keeping the old one there as
-`agent-token-previous`. What admins see:
+**Upgrading from 0.7.0 or 0.7.1.** Clusters created by 0.7.0 or 0.7.1
+hold a token from the operator's `agent-token` value until their first
+reconcile by this version. On its first start the operator gives its
+Secret a new, random `token-key` (not one made from `agent-token`, which
+is in those clusters' namespaces), and on each cluster's next reconcile
+writes that cluster's own token into its auth Secret, keeping the one it
+held as `agent-token-previous`. What admins see:
 
-- each cluster's pods roll once, as for a new password (the token is part
-  of the auth generation; the 0.7.2 agent image rolls them anyway);
+- upgrading rolls every pod of every cluster once, in the normal ordered
+  rollout, as a password change does (the token is part of the auth
+  generation; the new agent image rolls them anyway);
 - for about a minute, until the kubelet updates the mounted Secret, the
-  running agents still require the old token: the operator, the GUI and
-  the backup Job send it only after a 401 to the cluster's own token;
+  running agents still require the earlier token: the operator and the
+  backup Job send it only after a 401 to the cluster's own token, and the
+  GUI only while the cluster's `AgentTokenCurrent` reason is `Rolling`
+  (see [GUI.md](GUI.md#agent-tokens));
 - `AgentTokenCurrent` is `False`, reason `Rolling`, naming the pods still
-  on the old token, then `True`, reason `OwnToken`, with an
+  on the earlier token, then `True`, reason `OwnToken`, with an
   `AgentTokenRolled` Event, once every running agent takes the cluster's
   own token. The operator then removes `agent-token-previous`. It stops
   sending the previous token 30 minutes after the change in any case
   (Event `AgentTokenFallbackEnded`, condition reason
   `AgentsRefuseToken` or `AgentsUnreachable`): an agent that restarts
-  reads the current token from its mount.
+  reads the current token from its mount. The 30 minutes run from the
+  time in the auth Secret's `kividb.io/agent-token-changed-at`
+  annotation; a time later than now counts as now, and the operator
+  writes now in its place.
 
-To see the clusters still on the shared token:
+To verify, list every cluster's `AgentTokenCurrent` reason:
 
 ```sh
 kubectl get kividbcluster -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,AGENT_TOKEN:.status.conditions[?(@.type=="AgentTokenCurrent")].reason'
 ```
 
-Once every cluster shows `OwnToken`, remove the old shared token from the
+- `OwnToken`: every agent of the cluster takes its own token.
+- `Rolling`, `AgentsRefuseToken`, `AgentsUnreachable`: the cluster has its
+  own token, and the condition's message names the pods that do not take
+  it yet (or do not answer). Such a pod takes it once it restarts.
+- Empty (`<none>`): the cluster has no `AgentTokenCurrent` condition. It
+  has **not received its own token yet**: its auth Secret still holds the
+  token it was given by 0.7.0 or 0.7.1. That happens when this operator
+  does not reconcile it: its namespace is not among the watched ones
+  (`watchNamespace` with the chart, `WATCH_NAMESPACE`), or its reconcile
+  fails before the auth Secret is written (see its other conditions and
+  Events, and the operator's log). Make the operator watch the namespace,
+  or fix what its reconcile reports; the cluster then moves to its own
+  token as above, and any pod that still refuses it afterwards takes it
+  once rolled (`kubectl rollout restart statefulset <cluster>`, or delete
+  the pod). A cluster the operator no longer manages keeps the earlier
+  token for as long as it runs.
+
+Once every cluster shows `OwnToken`, remove `agent-token` from the
 operator's Secret; nothing uses it any more:
 
 ```sh
@@ -432,13 +455,27 @@ kubectl -n <operator namespace> patch secret <release>-agent-token \
 ```
 
 **Downgrading** to 0.7.1 (`helm upgrade` with `--reset-values`, or the
-0.7.1 chart's own values) writes the shared token back into every auth
-Secret, and the pods roll for the older agent image. 0.7.1 has no
+0.7.1 chart's own values). 0.7.1 reads the agent token from the
+`agent-token` of the operator's Secret and does not start without it
+(`has no "agent-token"`). That key is absent on every install made with
+this version (the operator creates its Secret with `token-key` only) and
+on every upgraded install after `agent-token` was removed as above.
+Check, and when it prints nothing, put a random one back before
+downgrading:
+
+```sh
+kubectl -n <operator namespace> get secret <release>-agent-token \
+  -o jsonpath='{.data.agent-token}'
+kubectl -n <operator namespace> patch secret <release>-agent-token \
+  --type=merge -p "{\"stringData\":{\"agent-token\":\"$(openssl rand -hex 32)\"}}"
+```
+
+0.7.1 then writes that value into every cluster's auth Secret as its
+agent token, and the pods roll for the older agent image. 0.7.1 has no
 fallback: until the kubelet updates a running agent's mount, about a
 minute, that agent answers the operator with a 401, and the operator
-cannot fail that cluster over meanwhile. Then every cluster's agents take
-the shared token again, with the exposure that brings. Upgrading again
-moves them to their own tokens as above.
+cannot fail that cluster over meanwhile. Upgrading again moves every
+cluster to its own token as above.
 
 **Changing the operator's secret.** Rotating `token-key` rolls every
 cluster's token:
@@ -481,10 +518,17 @@ agentNetworkPolicy:
 Without the chart, `kubectl apply -k config/agent-network-policy` (a
 `config/default` overlay). Either way the operator runs with
 `--agent-network-policy --agent-network-policy-peers=<namespace>/<label>=<value>[,...][;...]`
-and its role gains `get`, `list`, `watch`, `create` and `update` on
-`networking.k8s.io` `networkpolicies`, which it has no rights to
-otherwise. Off, the operator never reads or writes NetworkPolicies, and
-one it made earlier stays until the cluster is deleted, or you delete it.
+and its role gains `get`, `watch`, `create` and `update` on
+`networking.k8s.io` `networkpolicies`. The operator watches the policies
+it made, so an edit or a delete by hand is put back.
+
+Turned off (the option removed, the operator restarted), the operator
+removes, once at startup, the policies it made while it was on: those
+labelled `app.kubernetes.io/managed-by: kividb-operator`, controlled by a
+KividbCluster and named `<cluster>-agent`. It never touches any other
+NetworkPolicy. For this its role keeps `list` and `delete` on
+`networkpolicies` with the option off; without them it logs the error,
+and the policies stay until you delete them.
 
 The policy selects every pod of the cluster (every shard's) and allows:
 
@@ -494,7 +538,22 @@ The policy selects every pod of the cluster (every shard's) and allows:
 - the client ports from anywhere: the engine's port, the TLS port, and
   the exporter's (9121) with `spec.monitoring.enabled`.
 
-It does nothing without a CNI that enforces NetworkPolicy. Mind that
+Before turning it on:
+
+- **Not with hostNetwork.** An operator, GUI or Prometheus pod that runs
+  with `hostNetwork: true` connects from its node's address, which no pod
+  selector matches: the policy drops its calls to the agents. Do not turn
+  the option on with a hostNetwork operator: it could no longer reach the
+  agents, and failover would stop.
+- **A CNI that enforces NetworkPolicy.** With one that does not (some
+  default CNIs, such as flannel on its own), the policy is accepted and
+  protects nothing; only the per-cluster token does.
+- **Metrics scrapers.** Whatever scrapes the agents' `/metrics` on port
+  8081 (Prometheus with `spec.monitoring.serviceMonitor`) must be added as
+  a peer (`extraPeers`, or `--agent-network-policy-peers`), or its scrapes
+  are dropped. The exporter's port 9121 stays open to all.
+
+Mind that
 NetworkPolicies add up: once a policy selects a pod, the pod takes only
 what some policy allows, and this one allows the client ports from
 everywhere. If your own policies already restrict who reaches the

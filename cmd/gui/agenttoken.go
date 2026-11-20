@@ -74,9 +74,24 @@ func agentTokenKey() string {
 	return readAgentTokenFile("AGENT_TOKEN_KEY_FILE", agentapi.TokenKeySecretKey)
 }
 
-// legacyAgentToken is the token every cluster's agents shared before
-// operator 0.7.2: AGENT_TOKEN if set, else the contents of
-// AGENT_TOKEN_FILE (default agent-token in defaultAgentTokenDir).
+// agentTokenRolling is the AgentTokenCurrent reason while the operator
+// still sends a cluster's agents their previous token after a 401
+// (internal/controller.AgentTokenRolling).
+const agentTokenRolling = "Rolling"
+
+// agentTokenFallbackWindow is how long after AgentTokenCurrent turned
+// False the GUI still sends the operator's agent-token value after a 401:
+// the operator's own bound on its fallback
+// (internal/controller.agentTokenFallbackWindow).
+const agentTokenFallbackWindow = 30 * time.Minute
+
+// guiNow is the clock of the fallback window; tests replace it.
+var guiNow = time.Now
+
+// legacyAgentToken is the operator's agent-token value: AGENT_TOKEN if
+// set, else the contents of AGENT_TOKEN_FILE (default agent-token in
+// defaultAgentTokenDir). Clusters created by operator 0.7.0 or 0.7.1 hold
+// it until the operator writes their own token.
 func legacyAgentToken() string {
 	if t := os.Getenv(agentapi.TokenEnv); t != "" {
 		return t
@@ -86,20 +101,46 @@ func legacyAgentToken() string {
 
 // agentTokens are the tokens the GUI sends to c's agents, in order (see
 // agentapi.TokenTransport): c's own token, derived from the operator's
-// key as the operator derives it; and, on a 401 only, the token shared
-// before 0.7.2, but only while the operator has not yet seen all of c's
-// agents take their own (or there is no key yet: an operator before
-// 0.7.2).
+// key as the operator derives it; and, on a 401 only, the operator's
+// agent-token value, but only while c's AgentTokenCurrent condition has
+// reason Rolling and became False at most agentTokenFallbackWindow ago.
+// With no key mounted (an operator 0.7.0 or 0.7.1), the agent-token
+// value alone.
 func agentTokens(c *kividbv1alpha1.KividbCluster) []string {
 	key := agentTokenKey()
 	if key == "" {
 		return []string{legacyAgentToken()}
 	}
 	tokens := []string{agentapi.ClusterToken(key, c.Namespace, c.Name, string(c.UID))}
-	if !meta.IsStatusConditionPresentAndEqual(c.Status.Conditions, agentTokenCondition, metav1.ConditionTrue) {
+	if legacyFallbackOpen(c) {
 		if legacy := legacyAgentToken(); legacy != "" {
 			tokens = append(tokens, legacy)
 		}
 	}
 	return tokens
 }
+
+// legacyFallbackOpen: the operator reports c's agents moving to their own
+// token (reason Rolling), and for no longer than agentTokenFallbackWindow.
+// Any other reason, or no condition at all, closes it. A transition time
+// up to clockSkew later than now counts as now (the operator's clock may
+// be a little ahead of the GUI's); one further out closes it, since the
+// GUI, which cannot correct it, would otherwise keep the window open.
+func legacyFallbackOpen(c *kividbv1alpha1.KividbCluster) bool {
+	cond := meta.FindStatusCondition(c.Status.Conditions, agentTokenCondition)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != agentTokenRolling {
+		return false
+	}
+	now := guiNow()
+	since := cond.LastTransitionTime.Time
+	if since.After(now.Add(clockSkew)) {
+		return false
+	}
+	if since.After(now) {
+		since = now
+	}
+	return now.Sub(since) <= agentTokenFallbackWindow
+}
+
+// clockSkew is how far ahead of the GUI's clock the operator's may be.
+const clockSkew = time.Minute

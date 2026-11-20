@@ -24,12 +24,12 @@ const DefaultAgentTokenSecret = "kividb-operator-agent-token"
 // to one that has none, with 32 random bytes. The key stays in that
 // Secret: what reaches a cluster's namespace is only that cluster's token.
 //
-// A Secret made by an operator before 0.7.2 holds only the token every
-// cluster then shared (agentapi.TokenSecretKey). It gets a new key, not
-// one made from that token: that token was in every cluster's namespace,
-// and whoever read it there could otherwise work out every cluster's new
-// one. The old token is left where it is, for the GUI to reach agents
-// still on it while they move to their own.
+// A Secret made by operator 0.7.0 or 0.7.1 holds only an agent-token
+// value (agentapi.TokenSecretKey), which those versions also wrote into
+// each cluster's auth Secret. It gets a new random key, not one made from
+// that value: the value is in those clusters' namespaces, and a key made
+// from it could be worked out there. The value is left where it is, for
+// the GUI to reach agents still on it while they move to their own.
 //
 // It is called once at startup, before the manager's cache runs, so c must
 // be a direct (uncached) client.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	kividbv1alpha1 "github.com/kividbio/kividb-operator/api/v1alpha1"
@@ -17,9 +18,9 @@ import (
 // AgentTokenCondition says whether every agent of a cluster takes the
 // cluster's own token (True, reason AgentTokenOwn), or some may still be
 // on the one its auth Secret held before (False): while the kubelet
-// updates the mounted Secret after an upgrade from before 0.7.2, when
-// every cluster shared one token, or after the operator's key was
-// changed.
+// updates the mounted Secret after the cluster's token changed (on the
+// first reconcile of a cluster whose auth Secret holds the operator's
+// agent-token value, or after the operator's key was changed).
 const AgentTokenCondition = "AgentTokenCurrent"
 
 // The reasons of AgentTokenCondition.
@@ -89,10 +90,25 @@ func (r *KividbClusterReconciler) previousAgentTokens(c *kividbv1alpha1.KividbCl
 }
 
 // agentFallbackExpired: agentTokenFallbackWindow has passed since s's
-// token changed (or when is not recorded).
+// token changed (or when is not recorded). A time later than now counts
+// as now, and reconcileAgentToken then writes now in its place: whoever
+// can write the Secret cannot push the end of the window out.
 func (r *KividbClusterReconciler) agentFallbackExpired(s *corev1.Secret) bool {
 	at, err := time.Parse(time.RFC3339, s.Annotations[AgentTokenChangedAnnotation])
-	return err != nil || r.now().Sub(at) > agentTokenFallbackWindow
+	if err != nil {
+		return true
+	}
+	now := r.now()
+	if at.After(now) {
+		at = now
+	}
+	return now.Sub(at) > agentTokenFallbackWindow
+}
+
+// agentTokenChangedInFuture: s says its token changed later than now.
+func (r *KividbClusterReconciler) agentTokenChangedInFuture(s *corev1.Secret) bool {
+	at, err := time.Parse(time.RFC3339, s.Annotations[AgentTokenChangedAnnotation])
+	return err == nil && at.After(r.now())
 }
 
 // notePreviousAgentToken keeps, on the auth Secret being written with
@@ -111,7 +127,7 @@ func (r *KividbClusterReconciler) notePreviousAgentToken(secret *corev1.Secret, 
 }
 
 // reconcileAgentToken follows c's agents onto c's own token after it
-// changed: it asks each running pod's agent, with that token alone,
+// changed: it asks every running pod's agent at once, with that token alone,
 // whether it takes it. Once every one does, or agentTokenFallbackWindow
 // has passed, the previous token is removed from the auth Secret, and with
 // it the fallback. AgentTokenCondition says how far it is. Nothing is
@@ -132,23 +148,18 @@ func (r *KividbClusterReconciler) reconcileAgentToken(ctx context.Context, c *ki
 		return
 	}
 
-	only := r.Agent.WithTokens(current)
-	var refusing, unreachable []string
-	for i := range pods {
-		p := &pods[i]
-		if p.Status.PodIP == "" || p.DeletionTimestamp != nil {
-			// It reads the token when it starts: the mount is current.
-			continue
-		}
-		code, err := only.statusCode(ctx, p.Status.PodIP)
-		switch {
-		case err == nil && code == http.StatusOK:
-		case code == http.StatusUnauthorized:
-			refusing = append(refusing, p.Name)
-		default:
-			unreachable = append(unreachable, p.Name)
+	// A change time later than now becomes now, so the window ends at
+	// most agentTokenFallbackWindow after the operator first saw it.
+	if previous != "" && r.agentTokenChangedInFuture(&s) {
+		patch := client.MergeFrom(s.DeepCopy())
+		s.Annotations[AgentTokenChangedAnnotation] = r.now().UTC().Format(time.RFC3339)
+		if err := r.Patch(ctx, &s, patch); err != nil {
+			log.Error(err, "correcting the agent token change time")
+			return
 		}
 	}
+
+	refusing, unreachable := probeAgentToken(ctx, r.Agent.WithTokens(current), pods)
 
 	done := len(refusing) == 0 && len(unreachable) == 0
 	if previous != "" && (done || r.agentFallbackExpired(&s)) {
@@ -186,6 +197,56 @@ func (r *KividbClusterReconciler) reconcileAgentToken(ctx context.Context, c *ki
 		next.Message = "agents not answering: " + strings.Join(unreachable, ", ")
 	}
 	setCondition(&c.Status.Conditions, next)
+}
+
+// probeAgentToken asks every running pod's agent, all at once, whether it
+// takes only's token, within one agent timeout overall: the pods of a
+// node that is gone cost one timeout together, not one each. It returns
+// the pods that refuse it and those that do not answer, in pods' order.
+func probeAgentToken(ctx context.Context, only *AgentClient, pods []corev1.Pod) (refusing, unreachable []string) {
+	if t := only.http.Timeout; t > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, t)
+		defer cancel()
+	}
+	const (
+		skipped = iota
+		takes
+		refuses
+		silent
+	)
+	result := make([]int, len(pods))
+	var wg sync.WaitGroup
+	for i := range pods {
+		p := &pods[i]
+		if p.Status.PodIP == "" || p.DeletionTimestamp != nil {
+			// It reads the token when it starts: the mount is current.
+			continue
+		}
+		wg.Add(1)
+		go func(i int, ip string) {
+			defer wg.Done()
+			code, err := only.statusCode(ctx, ip)
+			switch {
+			case err == nil && code == http.StatusOK:
+				result[i] = takes
+			case code == http.StatusUnauthorized:
+				result[i] = refuses
+			default:
+				result[i] = silent
+			}
+		}(i, p.Status.PodIP)
+	}
+	wg.Wait()
+	for i, res := range result {
+		switch res {
+		case refuses:
+			refusing = append(refusing, pods[i].Name)
+		case silent:
+			unreachable = append(unreachable, pods[i].Name)
+		}
+	}
+	return refusing, unreachable
 }
 
 func namesOrNone(names []string) string {

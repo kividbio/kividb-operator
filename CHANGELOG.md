@@ -22,13 +22,19 @@ cluster's agents all take their own token; then remove the old
 the operator's Role on its own Secret gains `update`. See
 [CONFIGURATION.md](docs/CONFIGURATION.md#the-agent-token) for the upgrade,
 how to check it, a downgrade, and changing the operator's secret.
+Upgrading rolls every pod of every cluster once, in the normal ordered
+rollout (as a password change does).
 Reported by Parikalp Bhardwaj.
 
 **Agent NetworkPolicy, opt-in:** `agentNetworkPolicy.enabled` (chart) or
 `config/agent-network-policy` (kustomize) gives each cluster a
 NetworkPolicy that lets only the operator, the GUI and the cluster's own
-backup Jobs reach its agent port. Off by default; it adds `networkpolicies`
-to the operator's role. See
+backup Jobs reach its agent port. Off by default. On, the operator's role
+gains `get`/`watch`/`create`/`update` on `networkpolicies` and hand edits
+of the policies are put back; turned off again, the operator removes the
+policies it made, once at startup, with the `list`/`delete` its role
+always has on `networkpolicies`. Not for an operator, GUI or Prometheus on
+hostNetwork. See
 [CONFIGURATION.md](docs/CONFIGURATION.md#agent-networkpolicy-opt-in).
 
 **Apply the new CRDs before `helm upgrade`:** Helm does not upgrade them.

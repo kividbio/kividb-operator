@@ -20,9 +20,10 @@ const TokenEnv = "AGENT_TOKEN"
 const PreviousTokenEnv = "AGENT_TOKEN_PREVIOUS"
 
 // TokenSecretKey is the key of the agent token in a KividbCluster's auth
-// Secret. In the operator's own Secret it is the token every cluster
-// shared before 0.7.2, kept only so that agents still on it can be
-// reached while they move to their own (see PreviousTokenSecretKey).
+// Secret. In the operator's own Secret it is the value operator 0.7.0 and
+// 0.7.1 wrote into each cluster's auth Secret; this version only reads it
+// there (the GUI does), to reach agents still on it while they move to
+// their own (see PreviousTokenSecretKey).
 const TokenSecretKey = "agent-token"
 
 // TokenKeySecretKey is the key, in the operator's own Secret, of the key

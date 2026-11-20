@@ -10,9 +10,58 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
+
+// isAgentNetworkPolicy: np is one the operator made, with
+// --agent-network-policy, for a KividbCluster: labelled as managed by the
+// operator, controlled by a KividbCluster, and named after it.
+func isAgentNetworkPolicy(np *networkingv1.NetworkPolicy) bool {
+	if np.Labels["app.kubernetes.io/managed-by"] != managedByValue {
+		return false
+	}
+	ref := metav1.GetControllerOf(np)
+	if ref == nil || ref.Kind != "KividbCluster" {
+		return false
+	}
+	gv, err := schema.ParseGroupVersion(ref.APIVersion)
+	return err == nil && gv.Group == kividbv1alpha1.GroupVersion.Group && np.Name == ref.Name+"-agent"
+}
+
+// RemoveAgentNetworkPolicies deletes the agent NetworkPolicies the
+// operator made while --agent-network-policy was on (see
+// isAgentNetworkPolicy), in namespaces (every namespace when empty), and
+// returns their namespace/names. No other NetworkPolicy is touched. It
+// runs once, at startup with the option off; it needs list and delete on
+// networkpolicies, and c should be a direct client, so that no
+// NetworkPolicy informer is started.
+func RemoveAgentNetworkPolicies(ctx context.Context, c client.Client, namespaces []string) ([]string, error) {
+	if len(namespaces) == 0 {
+		namespaces = []string{metav1.NamespaceAll}
+	}
+	var removed []string
+	for _, ns := range namespaces {
+		var list networkingv1.NetworkPolicyList
+		if err := c.List(ctx, &list, client.InNamespace(ns), client.MatchingLabels{"app.kubernetes.io/managed-by": managedByValue}); err != nil {
+			return removed, fmt.Errorf("listing NetworkPolicies: %w", err)
+		}
+		for i := range list.Items {
+			np := &list.Items[i]
+			if !isAgentNetworkPolicy(np) {
+				continue
+			}
+			uid := np.UID
+			if err := c.Delete(ctx, np, client.Preconditions{UID: &uid}); client.IgnoreNotFound(err) != nil {
+				return removed, fmt.Errorf("deleting NetworkPolicy %s/%s: %w", np.Namespace, np.Name, err)
+			}
+			removed = append(removed, np.Namespace+"/"+np.Name)
+		}
+	}
+	return removed, nil
+}
 
 // AgentPeer is a set of pods allowed to reach the agent port of every
 // cluster's pods when the agent NetworkPolicy is on: the pods in
@@ -108,9 +157,10 @@ func desiredAgentNetworkPolicy(c *kividbv1alpha1.KividbCluster, kdbConfig *kivid
 }
 
 // reconcileAgentNetworkPolicy writes c's agent NetworkPolicy when
-// AgentNetworkPolicy is on (--agent-network-policy). Off, NetworkPolicies
-// are never read or written: the operator's RBAC then has no rule for
-// them.
+// AgentNetworkPolicy is on (--agent-network-policy); the controller then
+// watches the policies it owns, so an edit or a delete by hand is put
+// back. Off, nothing is written here: RemoveAgentNetworkPolicies removes,
+// once at startup, the policies the operator made while it was on.
 func (r *KividbClusterReconciler) reconcileAgentNetworkPolicy(ctx context.Context, c *kividbv1alpha1.KividbCluster, kdbConfig *kividbv1alpha1.KividbConfig) error {
 	if !r.AgentNetworkPolicy {
 		return nil

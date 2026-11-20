@@ -390,12 +390,14 @@ The operator derives each cluster's token when it calls that cluster's
 agents, and so does the GUI, which mounts the operator's Secret as files.
 The agent port is on the headless Service only.
 
-When a cluster's token changes (an upgrade from 0.7.1 or earlier, when
-every cluster shared one token, or a new key), its auth Secret keeps the
+When a cluster's token changes (on the first reconcile of a cluster
+created by 0.7.0 or 0.7.1, which holds a token from the operator's
+`agent-token` value until then, or after a new key), its auth Secret keeps the
 token it held before as `agent-token-previous` while the kubelet updates
 the agents' mounts. The operator and the backup Job send it only after a
 401 to the cluster's own token, and only that cluster's previous token.
-The operator asks every running agent of the cluster, with the new token
+The operator asks every running agent of the cluster at once (one agent
+timeout in all), with the new token
 alone, whether it takes it; once all do, or 30 minutes after the change,
 it removes the previous token. The `AgentTokenCurrent` condition says how
 far it is. An agent takes only what its mounted Secret holds.

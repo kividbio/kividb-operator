@@ -21,6 +21,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -146,6 +147,7 @@ func (r *KividbClusterReconciler) scheme() *runtime.Scheme { return r.Scheme }
 //+kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;patch;delete
 //+kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 //+kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;create;update;delete
+//+kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=list;delete
 
 // Reconcile implements the main control loop for a single KividbCluster.
 func (r *KividbClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -1144,9 +1146,15 @@ func findCondition(conditions []metav1.Condition, conditionType string) *metav1.
 // SetupWithManager wires the controller into the manager, watching
 // KividbCluster objects plus the child objects it owns so external edits
 // (e.g. `kubectl edit statefulset`) get reconciled back to the desired
-// state, and Pod status changes trigger prompt failover checks.
+// state, and Pod status changes trigger prompt failover checks. The agent
+// NetworkPolicies are watched only with AgentNetworkPolicy: without it the
+// operator has no rights to watch them.
 func (r *KividbClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr)
+	if r.AgentNetworkPolicy {
+		b = b.Owns(&networkingv1.NetworkPolicy{})
+	}
+	return b.
 		For(&kividbv1alpha1.KividbCluster{}).
 		Owns(&appsv1.StatefulSet{}).
 		Owns(&corev1.Service{}).

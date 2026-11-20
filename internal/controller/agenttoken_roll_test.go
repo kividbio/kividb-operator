@@ -351,3 +351,129 @@ func TestBackupJobTakesTheTokensFromTheSecret(t *testing.T) {
 		}
 	}
 }
+
+// A change time pushed into the future (by whoever can write the auth
+// Secret) does not extend the fallback: the operator writes now in its
+// place, and the window ends agentTokenFallbackWindow after that.
+func TestAgentTokenChangeTimeInTheFuture(t *testing.T) {
+	const shared = "5ba7ed"
+	c := tokenCluster("team-a", "cache", "uid-a")
+	old := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: secretName(c), Namespace: c.Namespace,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(c, kividbv1alpha1.GroupVersion.WithKind("KividbCluster"))}},
+		Data: map[string][]byte{agentapi.TokenSecretKey: []byte(shared)},
+	}
+	pods := []corev1.Pod{tokenPod(c, "cache-0", "10.0.0.1")}
+	r := shardedReconciler(t, c, old)
+	now := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
+	r.clock = func() time.Time { return now }
+	agents := newTokenAgents()
+	agents.set(shared, "10.0.0.1")
+	r.Agent.http.Transport = agents
+	ctx := context.Background()
+	if _, _, err := r.reconcileSecret(ctx, c, nil, nil, "user default on nopass", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	s := authSecret(t, r, c)
+	s.Annotations[AgentTokenChangedAnnotation] = now.Add(365 * 24 * time.Hour).Format(time.RFC3339)
+	if err := r.Update(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	r.reconcileAgentToken(ctx, c, pods)
+	if got := authSecret(t, r, c).Annotations[AgentTokenChangedAnnotation]; got != now.Format(time.RFC3339) {
+		t.Fatalf("change time %q, want now", got)
+	}
+	now = now.Add(agentTokenFallbackWindow - time.Minute)
+	if _, err := r.agentFor(c).Status(ctx, "10.0.0.1"); err != nil {
+		t.Fatalf("within the window: %v", err)
+	}
+	now = now.Add(2 * time.Minute)
+	if _, err := r.agentFor(c).Status(ctx, "10.0.0.1"); err == nil {
+		t.Fatal("the previous token is still sent after the window")
+	}
+
+	// Even before the operator corrects it, a future time counts as now.
+	s = authSecret(t, r, c)
+	s.Annotations = map[string]string{AgentTokenChangedAnnotation: now.Add(time.Hour).Format(time.RFC3339)}
+	if r.agentFallbackExpired(s) {
+		t.Fatal("a future change time counted as expired")
+	}
+	now = now.Add(agentTokenFallbackWindow + time.Minute)
+	s.Annotations[AgentTokenChangedAnnotation] = now.Add(-agentTokenFallbackWindow - time.Second).Format(time.RFC3339)
+	if !r.agentFallbackExpired(s) {
+		t.Fatal("an old change time did not expire")
+	}
+}
+
+// The auth Secret still holds a token other than the cluster's own (not
+// yet rewritten, or the cache not yet showing the rewrite): that token,
+// the cluster's own Secret's, is sent after a 401, and only it.
+func TestAgentTokenFromAStaleSecret(t *testing.T) {
+	const held = "5ba7ed"
+	c := tokenCluster("team-a", "cache", "uid-a")
+	other := tokenCluster("team-b", "cache", "uid-b")
+	stale := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: secretName(c), Namespace: c.Namespace,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(c, kividbv1alpha1.GroupVersion.WithKind("KividbCluster"))}},
+		Data: map[string][]byte{agentapi.TokenSecretKey: []byte(held)},
+	}
+	// Not the cluster's: never used.
+	foreign := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: secretName(other), Namespace: other.Namespace},
+		Data:       map[string][]byte{agentapi.TokenSecretKey: []byte("f0e1gn")},
+	}
+	r := shardedReconciler(t, c, stale, foreign)
+	agents := newTokenAgents()
+	agents.set(held, "10.0.0.1")
+	r.Agent.http.Transport = agents
+	ctx := context.Background()
+
+	own := r.Agent.ClusterToken(c)
+	if got := r.previousAgentTokens(c, own); len(got) != 1 || got[0] != held {
+		t.Fatalf("previous tokens %q, want the Secret's", got)
+	}
+	if _, err := r.agentFor(c).Status(ctx, "10.0.0.1"); err != nil {
+		t.Fatalf("agent on the Secret's token not reached: %v", err)
+	}
+	if got := agents.sent["10.0.0.1"]; len(got) != 2 || got[0] != own || got[1] != held {
+		t.Fatalf("sent %q", got)
+	}
+	// The Secret holds the own token: nothing else is sent.
+	if got := r.previousAgentTokens(c, held); len(got) != 0 {
+		t.Fatalf("previous tokens when the Secret is current: %q", got)
+	}
+	// A Secret the cluster does not control gives nothing.
+	if got := r.previousAgentTokens(other, r.Agent.ClusterToken(other)); len(got) != 0 {
+		t.Fatalf("tokens from a Secret the cluster does not control: %q", got)
+	}
+}
+
+// hangingAgents never answer until the request is given up.
+type hangingAgents struct{}
+
+func (hangingAgents) RoundTrip(req *http.Request) (*http.Response, error) {
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+// The agents are asked at once, within one agent timeout overall: the
+// pods of a node that is gone cost one timeout, not one each.
+func TestAgentTokenProbeIsParallel(t *testing.T) {
+	c := tokenCluster("team-a", "cache", "uid-a")
+	var pods []corev1.Pod
+	for i := 0; i < 8; i++ {
+		pods = append(pods, tokenPod(c, fmt.Sprintf("cache-%d", i), fmt.Sprintf("10.0.0.%d", i+1)))
+	}
+	pods = append(pods, tokenPod(c, "cache-pending", ""))
+	a := NewAgentClient(300*time.Millisecond, testTokenKey)
+	a.http.Transport = hangingAgents{}
+	start := time.Now()
+	refusing, unreachable := probeAgentToken(context.Background(), a.WithTokens("t"), pods)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("took %s for 8 silent agents with a 300ms timeout", took)
+	}
+	if len(refusing) != 0 || len(unreachable) != 8 || unreachable[0] != "cache-0" || unreachable[7] != "cache-7" {
+		t.Fatalf("refusing %v, unreachable %v", refusing, unreachable)
+	}
+}

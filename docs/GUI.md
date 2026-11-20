@@ -211,7 +211,7 @@ Open <http://localhost:8090/>.
 | `GUI_METRICS_DIR` | unset | Persist 24h metrics JSON here |
 | `AGENT_TOKEN_KEY_FILE` | `/etc/kividb-agent-token/token-key` | The operator's agent token key, from its mounted Secret |
 | `AGENT_TOKEN_KEY` | unset | The key itself, instead of the file (local runs) |
-| `AGENT_TOKEN_FILE` / `AGENT_TOKEN` | `/etc/kividb-agent-token/agent-token` / unset | The token shared before 0.7.2, sent only to clusters not yet on their own |
+| `AGENT_TOKEN_FILE` / `AGENT_TOKEN` | `/etc/kividb-agent-token/agent-token` / unset | The operator's `agent-token` value, which clusters created by 0.7.0 or 0.7.1 hold until their first reconcile; sent after a 401 only to clusters whose `AgentTokenCurrent` reason is `Rolling` (see below) |
 
 ### Agent tokens
 
@@ -225,9 +225,18 @@ operator's key: whoever controls the GUI's pod can reach every cluster's
 agents, as the GUI itself can through its console. Run it with the same
 care as the operator.
 
-While a cluster moves to its own token after an upgrade from 0.7.1 or
-earlier (its `AgentTokenCurrent` condition is not yet `True`), the GUI
-sends the old shared token after a 401, and only then. After the operator's
+Clusters created by 0.7.0 or 0.7.1 hold a token from the operator's
+`agent-token` value until their first reconcile by this version. While
+such a cluster moves to its own token, the GUI sends that value after a
+401 to the cluster's own token, and only then: only while the cluster's
+`AgentTokenCurrent` condition is `False` with reason `Rolling`, and for at
+most 30 minutes after the condition turned `False` (its
+`lastTransitionTime`; a time more than a minute ahead of the GUI's clock
+ends it). With any other reason (`AgentsRefuseToken`, `AgentsUnreachable`),
+with `True`, or with no condition at all, the GUI sends the cluster's own
+token alone: a cluster the operator has not yet reconciled (no
+condition) is not reachable from the GUI until it has its own token (see
+[CONFIGURATION.md](CONFIGURATION.md#the-agent-token)). After the operator's
 key is changed, the GUI reads the new one from its mount within about two
 minutes; meanwhile some calls answer 401 and work on a retry.
 

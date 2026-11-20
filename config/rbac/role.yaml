@@ -202,3 +202,13 @@ rules:
       - create
       - update
       - delete
+  # Each KividbCluster's agent NetworkPolicy: with --agent-network-policy
+  # off, the operator removes, once at startup, the ones it made while it
+  # was on. config/agent-network-policy adds the rights to write them.
+  - apiGroups:
+      - networking.k8s.io
+    resources:
+      - networkpolicies
+    verbs:
+      - list
+      - delete

@@ -4,9 +4,13 @@
 # docs/CONFIGURATION.md, "Agent NetworkPolicy"): the operator gives every
 # cluster a NetworkPolicy, <cluster>-agent, that lets only the operator's
 # pods, the GUI's (config/gui) and the cluster's own backup Jobs reach the
-# agent port (8081). Needs a CNI that enforces NetworkPolicy. Adds
-# networkpolicies to the operator's ClusterRole, which config/default
-# does not have.
+# agent port (8081). Needs a CNI that enforces NetworkPolicy: with one
+# that does not, it protects nothing. Adds get/watch/create/update on
+# networkpolicies to the operator's ClusterRole (config/default has only
+# list and delete, to remove these policies once this overlay is no
+# longer applied). Do not use it with an operator, GUI or Prometheus on
+# hostNetwork: they connect from the node's address, which no pod
+# selector matches, and the operator could no longer fail clusters over.
 #
 # Prometheus scraping the agents' /metrics (spec.monitoring.serviceMonitor)
 # must be a peer too: add it to --agent-network-policy-peers below, as
@@ -34,4 +38,4 @@ patches:
         value:
           apiGroups: [networking.k8s.io]
           resources: [networkpolicies]
-          verbs: [get, list, watch, create, update]
+          verbs: [get, watch, create, update]

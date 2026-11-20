@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
@@ -104,6 +105,25 @@ func main() {
 	if err != nil {
 		ctrl.Log.Error(err, "unable to read the agent network policy peers")
 		os.Exit(1)
+	}
+
+	if !agentNetworkPolicy {
+		// Turned off: remove the agent NetworkPolicies the operator made
+		// while it was on (only those), once, as the leader. Through the
+		// direct client, so that no NetworkPolicy informer is started.
+		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+			removed, err := controller.RemoveAgentNetworkPolicies(ctx, direct, watchNamespaces)
+			if len(removed) > 0 {
+				ctrl.Log.Info("--agent-network-policy is off: removed the agent NetworkPolicies made while it was on", "networkPolicies", removed)
+			}
+			if err != nil {
+				ctrl.Log.Error(err, "--agent-network-policy is off, but the agent NetworkPolicies made while it was on (<cluster>-agent) could not be removed: grant list and delete on networkpolicies, or delete them by hand")
+			}
+			return nil
+		})); err != nil {
+			ctrl.Log.Error(err, "unable to add the agent NetworkPolicy cleanup")
+			os.Exit(1)
+		}
 	}
 
 	if err := controller.SetupConfigIndexes(context.Background(), mgr.GetFieldIndexer()); err != nil {
