@@ -150,7 +150,7 @@ func (r *KividbClusterReconciler) reconcileAuthOverlap(ctx context.Context, c *k
 			continue
 		}
 		args := append([]string{"ACL", "SETUSER", "default"}, generations.defaultCredentials...)
-		if _, err := r.Agent.Exec(ctx, p.Status.PodIP, args...); err != nil {
+		if _, err := r.agentFor(c).Exec(ctx, p.Status.PodIP, args...); err != nil {
 			log.Error(err, "adding the new password to a pod still on the previous one", "pod", p.Name)
 			r.event(c, corev1.EventTypeWarning, "PasswordOverlapFailed", "could not make %s accept the new password of the default user before restarting it: %v", p.Name, err)
 			widened = false

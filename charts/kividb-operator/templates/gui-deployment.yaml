@@ -89,7 +89,7 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-            # The agent token, which every agent call needs. A file, not an
+            # The operator's agent token key, from which each cluster's token is derived. A file, not an
             # API read: the GUI's RBAC has no access to Secrets.
             - name: agent-token
               mountPath: /etc/kividb-agent-token

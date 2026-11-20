@@ -641,9 +641,9 @@ func TestALegacyPodIsAskedWhereItsFilesAre(t *testing.T) {
 			t.Fatalf("template dir %s, record %q; want /data/sub", podDataDir(&sts.Spec.Template.Spec), sts.Annotations[DataDirAnnotation])
 		}
 		// The rollout, replacing it, finds it where its replacement looks.
-		h.r.dataDirMoved(context.Background(), &pods[0], sts)
+		h.r.dataDirMoved(context.Background(), h.c, &pods[0], sts)
 		h.r.engineDirs.wait()
-		if m, moved := h.r.dataDirMoved(context.Background(), &pods[0], sts); moved {
+		if m, moved := h.r.dataDirMoved(context.Background(), h.c, &pods[0], sts); moved {
 			t.Fatalf("rollout sees a move %+v, want none", m)
 		}
 	})

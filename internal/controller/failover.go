@@ -85,7 +85,7 @@ func (r *KividbClusterReconciler) reconcileRoles(ctx context.Context, c *kividbv
 		p := &pods[i]
 		v := &podView{pod: p, ready: isPodReady(p)}
 		if v.ready {
-			if st, err := r.Agent.Status(ctx, p.Status.PodIP); err != nil {
+			if st, err := r.agentFor(c).Status(ctx, p.Status.PodIP); err != nil {
 				log.V(1).Info("agent status query failed", "pod", p.Name, "error", err.Error())
 			} else {
 				v.status = st
@@ -143,7 +143,7 @@ func (r *KividbClusterReconciler) reconcileRoles(ctx context.Context, c *kividbv
 				log.Info("re-promoting master: it reports role replica but no other pod is its master", "pod", currentMasterName)
 				r.event(c, corev1.EventTypeWarning, "MasterRepromoted",
 					"%s was labeled master but reported role replica with no valid master; promoted it again", currentMasterName)
-				if err := r.Agent.Promote(ctx, mv.pod.Status.PodIP); err != nil {
+				if err := r.agentFor(c).Promote(ctx, mv.pod.Status.PodIP); err != nil {
 					return nil, currentMasterName, false, fmt.Errorf("re-promoting %s: %w", currentMasterName, err)
 				}
 				// No stream ID: what the pod reports now is no baseline
@@ -303,7 +303,7 @@ func (r *KividbClusterReconciler) reconcileRoles(ctx context.Context, c *kividbv
 				if allowUnsynced {
 					return true
 				}
-				behind, far := r.farBehind(ctx, last, tier, currentMasterName)
+				behind, far := r.farBehind(ctx, c, last, tier, currentMasterName)
 				if far {
 					tooFar = behind
 				}
@@ -313,7 +313,7 @@ func (r *KividbClusterReconciler) reconcileRoles(ctx context.Context, c *kividbv
 			var unread []string
 			pick := func() *podView {
 				picked = true
-				candidate, unread = r.electLive(ctx, tier, currentMasterName, candidate)
+				candidate, unread = r.electLive(ctx, c, tier, currentMasterName, candidate)
 				return views[candidate]
 			}
 			var paused, caughtUp bool
@@ -358,7 +358,7 @@ func (r *KividbClusterReconciler) reconcileRoles(ctx context.Context, c *kividbv
 					held = true
 					held, since := r.failoverHeld(c, currentMasterName)
 					heldFor := held.Round(time.Second)
-					r.unpauseWrites(ctx, heldOld) // nothing is promoted yet
+					r.unpauseWrites(ctx, c, heldOld) // nothing is promoted yet
 					r.event(c, corev1.EventTypeWarning, "FailoverBlocked",
 						"master %s is unavailable, but %s did not answer ROLE within %s and may hold more than %s; no one promoted, held for %s. If the operator cannot reach %s (a NetworkPolicy, a network partition), fix the network, delete its pod, or annotate the cluster %s=true to fail over without it",
 						currentMasterName, unreadList, liveOffsetBudget, candidate, heldFor, unreadList, kividbv1alpha1.AllowUnreadFailoverAnnotation)
@@ -379,7 +379,7 @@ func (r *KividbClusterReconciler) reconcileRoles(ctx context.Context, c *kividbv
 				// replica its sync from it. A pause with no answer (it may
 				// not have landed) still promotes a replica marked in sync,
 				// so that a hung master can be failed away from.
-				r.unpauseWrites(ctx, heldOld) // nothing is promoted yet
+				r.unpauseWrites(ctx, c, heldOld) // nothing is promoted yet
 				if unsyncedPick {
 					r.event(c, corev1.EventTypeWarning, "FailoverBlocked",
 						"master %s is unavailable, but no replica was in sync with it, and %s has not caught up with it: no one is promoted, and its writes are no longer held, so it keeps serving if it can. To fail over anyway, losing the writes it acknowledged since %s was last in sync, annotate the cluster %s=true",
@@ -400,7 +400,7 @@ func (r *KividbClusterReconciler) reconcileRoles(ctx context.Context, c *kividbv
 			}
 			if heldOld != "" {
 				if err := r.recordFence(ctx, c, read, kividbv1alpha1.FencedMaster{Name: last.Name, PodIP: heldOld, RunID: last.RunID}); err != nil {
-					r.unpauseWrites(ctx, heldOld) // nothing is promoted yet
+					r.unpauseWrites(ctx, c, heldOld) // nothing is promoted yet
 					return nil, currentMasterName, false, fmt.Errorf("recording the fenced master %s before promoting %s: %w", currentMasterName, candidate, err)
 				}
 			}
@@ -429,20 +429,20 @@ func (r *KividbClusterReconciler) reconcileRoles(ctx context.Context, c *kividbv
 		// and its clients have been sent there.
 		fenced := ""
 		if old, ok := views[currentMasterName]; ok && behindOf != "" {
-			fenced = r.pauseWrites(ctx, old.pod, restartedMasterPause)
+			fenced = r.pauseWrites(ctx, c, old.pod, restartedMasterPause)
 		}
 		if old, ok := views[currentMasterName]; ok {
 			if err := r.setRoleLabel(ctx, old.pod, kividbv1alpha1.RoleReplica); err != nil {
 				if heldOld != "" {
-					r.unpauseWrites(ctx, heldOld) // nothing is promoted yet
+					r.unpauseWrites(ctx, c, heldOld) // nothing is promoted yet
 					c.Status.FencedMaster = nil
 				}
-				r.unpauseWrites(ctx, fenced)
+				r.unpauseWrites(ctx, c, fenced)
 				return nil, currentMasterName, false, fmt.Errorf("demoting %s: %w", currentMasterName, err)
 			}
 		}
 		candidateIP := views[candidate].pod.Status.PodIP
-		if err := r.Agent.Promote(ctx, candidateIP); err != nil {
+		if err := r.agentFor(c).Promote(ctx, candidateIP); err != nil {
 			// The promotion may have gone through all the same: the old
 			// master's writes stay held, and the next pass finishes the
 			// failover. Its pause ends by itself.
@@ -458,12 +458,12 @@ func (r *KividbClusterReconciler) reconcileRoles(ctx context.Context, c *kividbv
 			// Its pause lasts restartedMasterPause: if this fails, it ends
 			// by itself, and the loop below asks again.
 			old := views[currentMasterName]
-			if err := r.Agent.ReplicaOf(ctx, fenced, candidateIP, port); err != nil {
+			if err := r.agentFor(c).ReplicaOf(ctx, fenced, candidateIP, port); err != nil {
 				log.Error(err, "pointing the restarted master at the new master", "pod", currentMasterName)
 			} else {
 				old.status = &agentapi.StatusResponse{Role: agentapi.RoleReplica, MasterHost: candidateIP, MasterPort: port,
 					KeyCount: old.status.KeyCount, KeyCountKnown: old.status.KeyCountKnown, RunID: old.status.RunID}
-				r.releaseDemotedMaster(ctx, fenced)
+				r.releaseDemotedMaster(ctx, c, fenced)
 			}
 		}
 		switch {
@@ -561,7 +561,7 @@ func (r *KividbClusterReconciler) reconcileRoles(ctx context.Context, c *kividbv
 				notSynced[p.Name] = whyNotSynced(masterStatus, v.status, masterIP, port)
 			}
 			if masterIP != "" && !followsMaster(v.status, masterIP, port) {
-				if err := r.Agent.ReplicaOf(ctx, p.Status.PodIP, masterIP, port); err != nil {
+				if err := r.agentFor(c).ReplicaOf(ctx, p.Status.PodIP, masterIP, port); err != nil {
 					log.Error(err, "failed to point replica at master", "pod", p.Name, "master", masterIP)
 				} else if v.status.Role == agentapi.RoleMaster && v.status.RunID != "" && v.status.RunID == previous[p.Name].RunID {
 					// A master demoted here that has kept running since it
@@ -570,7 +570,7 @@ func (r *KividbClusterReconciler) reconcileRoles(ctx context.Context, c *kividbv
 					// that has just started reports role master too (an
 					// engine starts as one), with a new run: it holds
 					// nothing, and its clients are left alone.
-					r.releaseDemotedMaster(ctx, p.Status.PodIP)
+					r.releaseDemotedMaster(ctx, c, p.Status.PodIP)
 				}
 			}
 			if err := r.setRoleLabel(ctx, v.pod, kividbv1alpha1.RoleReplica); err != nil {
@@ -838,12 +838,12 @@ func forgetMasterOffsets(statuses []kividbv1alpha1.KividbPodStatus, names ...str
 // pauseWrites holds the writes of pod's engine for d (CLIENT PAUSE ...
 // WRITE) and returns its address, or "" when that could not be done (the
 // pause is best effort: the caller goes on without it).
-func (r *KividbClusterReconciler) pauseWrites(ctx context.Context, pod *corev1.Pod, d time.Duration) string {
+func (r *KividbClusterReconciler) pauseWrites(ctx context.Context, c *kividbv1alpha1.KividbCluster, pod *corev1.Pod, d time.Duration) string {
 	ip := pod.Status.PodIP
 	if ip == "" {
 		return ""
 	}
-	if _, err := r.Agent.Exec(ctx, ip, "CLIENT", "PAUSE", strconv.FormatInt(d.Milliseconds(), 10), "WRITE"); err != nil {
+	if _, err := r.agentFor(c).Exec(ctx, ip, "CLIENT", "PAUSE", strconv.FormatInt(d.Milliseconds(), 10), "WRITE"); err != nil {
 		logf.FromContext(ctx).Info("could not hold the writes of the master being failed away from", "pod", pod.Name, "error", err.Error())
 		return ""
 	}
@@ -851,11 +851,11 @@ func (r *KividbClusterReconciler) pauseWrites(ctx context.Context, pod *corev1.P
 }
 
 // unpauseWrites lifts a pause set by pauseWrites ("" does nothing).
-func (r *KividbClusterReconciler) unpauseWrites(ctx context.Context, ip string) {
+func (r *KividbClusterReconciler) unpauseWrites(ctx context.Context, c *kividbv1alpha1.KividbCluster, ip string) {
 	if ip == "" {
 		return
 	}
-	if _, err := r.Agent.Exec(ctx, ip, "CLIENT", "UNPAUSE"); err != nil {
+	if _, err := r.agentFor(c).Exec(ctx, ip, "CLIENT", "UNPAUSE"); err != nil {
 		logf.FromContext(ctx).Error(err, "lifting a write pause (it ends by itself)", "ip", ip)
 	}
 }
@@ -1001,7 +1001,7 @@ var liveOffsetRetry = 50 * time.Millisecond
 // of those holds now is not known -- the offset it had at the start of the
 // pass is only a floor -- so it may be ahead of the one picked, and the
 // caller decides whether that one may be promoted all the same.
-func (r *KividbClusterReconciler) electLive(ctx context.Context, views map[string]*podView, exclude, fallback string) (string, []string) {
+func (r *KividbClusterReconciler) electLive(ctx context.Context, c *kividbv1alpha1.KividbCluster, views map[string]*podView, exclude, fallback string) (string, []string) {
 	var names []string
 	for name, v := range views {
 		if name != exclude && v.ready {
@@ -1022,7 +1022,7 @@ func (r *KividbClusterReconciler) electLive(ctx context.Context, views map[strin
 		go func(rd *reading, ip string) {
 			defer wg.Done()
 			for {
-				if role, err := r.roleOf(rctx, ip); err == nil {
+				if role, err := r.roleOf(rctx, c, ip); err == nil {
 					rd.offset, rd.ok = role.offset, true
 					return
 				}

@@ -65,6 +65,10 @@ func runBackupTrigger(args []string) error {
 		return err
 	}
 	token := os.Getenv(agentapi.TokenEnv)
+	// Its agents may still require the token their auth Secret held
+	// before, for about a minute after it changed: that one is sent on a
+	// 401 only.
+	agentTransport = &agentapi.TokenTransport{Tokens: []string{token, os.Getenv(agentapi.PreviousTokenEnv)}}
 
 	if *shards != "" {
 		if *cluster == "" {
@@ -128,13 +132,13 @@ func postBackup(url, token string, timeout time.Duration) (*http.Response, error
 	}
 	req.Header.Set("Content-Type", "application/json")
 	agentapi.SetToken(req, token)
-	return (&http.Client{Timeout: timeout}).Do(req)
+	return (&http.Client{Timeout: timeout, Transport: agentTransport}).Do(req)
 }
 
 // findAgent returns the first of targets whose agent reports role. An
 // agent that does not answer is skipped: it may be the pod that is down.
 func findAgent(ctx context.Context, targets []string, role agentapi.Role, token string) (string, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{Timeout: 10 * time.Second, Transport: agentTransport}
 	var problems []string
 	for _, t := range targets {
 		t = strings.TrimSpace(t)
@@ -172,3 +176,7 @@ func findAgent(ctx context.Context, targets []string, role agentapi.Role, token 
 	}
 	return "", fmt.Errorf("%s", msg)
 }
+
+// agentTransport sends the backup trigger's calls to the agents; nil is
+// http.DefaultTransport.
+var agentTransport http.RoundTripper

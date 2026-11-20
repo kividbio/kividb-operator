@@ -135,8 +135,8 @@ type replicationRole struct {
 }
 
 // roleOf asks the pod at ip for ROLE.
-func (r *KividbClusterReconciler) roleOf(ctx context.Context, ip string) (replicationRole, error) {
-	reply, err := r.Agent.Exec(ctx, ip, "ROLE")
+func (r *KividbClusterReconciler) roleOf(ctx context.Context, c *kividbv1alpha1.KividbCluster, ip string) (replicationRole, error) {
+	reply, err := r.agentFor(c).Exec(ctx, ip, "ROLE")
 	if err != nil {
 		return replicationRole{}, err
 	}
@@ -229,7 +229,7 @@ func (r *KividbClusterReconciler) switchover(ctx context.Context, c *kividbv1alp
 
 	// The target must be following the old master, with its link up,
 	// before writes are held for it.
-	if t, err := r.roleOf(ctx, targetIP); err != nil {
+	if t, err := r.roleOf(ctx, c, targetIP); err != nil {
 		return "", fmt.Errorf("reading the role of %s: %w", target.Name, err)
 	} else if t.master || t.host != oldIP || !t.linkUp {
 		return "", fmt.Errorf("%s is not replicating from %s with its link up", target.Name, masterPod)
@@ -242,7 +242,7 @@ func (r *KividbClusterReconciler) switchover(ctx context.Context, c *kividbv1alp
 		if !paused {
 			return
 		}
-		if _, err := r.Agent.Exec(ctx, oldIP, "CLIENT", "UNPAUSE"); err != nil {
+		if _, err := r.agentFor(c).Exec(ctx, oldIP, "CLIENT", "UNPAUSE"); err != nil {
 			log.Error(err, "switchover: lifting the write pause (it ends by itself)", "pod", masterPod)
 		}
 	}
@@ -267,7 +267,7 @@ func (r *KividbClusterReconciler) switchover(ctx context.Context, c *kividbv1alp
 		return "", fmt.Errorf("switchover from %s to %s aborted: %s", masterPod, target.Name, why)
 	}
 
-	reply, err := r.Agent.ExecWithin(ctx, pauseCallTimeout, oldIP, "CLIENT", "PAUSE", pauseMs, "WRITE")
+	reply, err := r.agentFor(c).ExecWithin(ctx, pauseCallTimeout, oldIP, "CLIENT", "PAUSE", pauseMs, "WRITE")
 	switch {
 	case err == nil:
 	case reply != nil && pauseUnsupported(err):
@@ -296,20 +296,20 @@ func (r *KividbClusterReconciler) switchover(ctx context.Context, c *kividbv1alp
 	started := time.Now()
 	var offset int64
 	if paused {
-		caughtUp, at, why := r.waitCaughtUp(ctx, oldIP, targetIP, false)
+		caughtUp, at, why := r.waitCaughtUp(ctx, c, oldIP, targetIP, false)
 		if !caughtUp {
 			return abort(why)
 		}
 		offset = at
 	}
 
-	if err := r.Agent.Promote(ctx, targetIP); err != nil {
+	if err := r.agentFor(c).Promote(ctx, targetIP); err != nil {
 		return abort(fmt.Sprintf("promoting %s: %v", target.Name, err))
 	}
-	if err := r.Agent.ReplicaOf(ctx, oldIP, targetIP, port); err != nil {
+	if err := r.agentFor(c).ReplicaOf(ctx, oldIP, targetIP, port); err != nil {
 		// Two masters now, the old one still paused and holding every
 		// write: give the target its old role back.
-		if rerr := r.Agent.ReplicaOf(ctx, targetIP, oldIP, port); rerr != nil {
+		if rerr := r.agentFor(c).ReplicaOf(ctx, targetIP, oldIP, port); rerr != nil {
 			log.Error(rerr, "switchover: turning the target back into a replica", "pod", target.Name)
 		}
 		return abort(fmt.Sprintf("pointing %s at %s: %v", masterPod, target.Name, err))
@@ -330,14 +330,14 @@ func (r *KividbClusterReconciler) switchover(ctx context.Context, c *kividbv1alp
 		if p == nil || p == old || p == target || p.DeletionTimestamp != nil || !s.Ready || p.Status.PodIP == "" {
 			continue
 		}
-		if err := r.Agent.ReplicaOf(ctx, p.Status.PodIP, targetIP, port); err != nil {
+		if err := r.agentFor(c).ReplicaOf(ctx, p.Status.PodIP, targetIP, port); err != nil {
 			log.Error(err, "switchover: pointing a replica at the new master (the next pass retries)", "pod", p.Name)
 		}
 	}
 	if paused {
 		// Disconnected rather than answered READONLY: most clients do not
 		// reconnect on READONLY, and would keep writing to a replica.
-		if _, err := r.Agent.Exec(ctx, oldIP, "CLIENT", "KILL", "TYPE", "normal"); err != nil {
+		if _, err := r.agentFor(c).Exec(ctx, oldIP, "CLIENT", "KILL", "TYPE", "normal"); err != nil {
 			log.V(1).Info("switchover: disconnecting the old master's clients", "pod", masterPod, "error", err.Error())
 		}
 	}
@@ -363,11 +363,11 @@ func (r *KividbClusterReconciler) switchover(ctx context.Context, c *kividbv1alp
 // that offset, or why it gave up. With stopIfMasterGone, it gives up as
 // soon as the master does not answer: a master that has stopped takes no
 // more writes, so there is nothing more to wait for.
-func (r *KividbClusterReconciler) waitCaughtUp(ctx context.Context, oldIP, targetIP string, stopIfMasterGone bool) (bool, int64, string) {
+func (r *KividbClusterReconciler) waitCaughtUp(ctx context.Context, c *kividbv1alpha1.KividbCluster, oldIP, targetIP string, stopIfMasterGone bool) (bool, int64, string) {
 	deadline := time.Now().Add(switchoverCatchUpTimeout)
 	why := "no answer yet"
 	for {
-		m1, err := r.roleOf(ctx, oldIP)
+		m1, err := r.roleOf(ctx, c, oldIP)
 		switch {
 		case err != nil:
 			why = fmt.Sprintf("reading the master's offset: %v", err)
@@ -377,8 +377,8 @@ func (r *KividbClusterReconciler) waitCaughtUp(ctx context.Context, oldIP, targe
 		case !m1.master:
 			return false, 0, "the old master is no longer a master"
 		default:
-			t, terr := r.roleOf(ctx, targetIP)
-			m2, merr := r.roleOf(ctx, oldIP)
+			t, terr := r.roleOf(ctx, c, targetIP)
+			m2, merr := r.roleOf(ctx, c, oldIP)
 			switch {
 			case terr != nil:
 				why = fmt.Sprintf("reading the replica's offset: %v", terr)

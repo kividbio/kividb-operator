@@ -376,13 +376,29 @@ It asks each pod's agent, by its stable name under the headless Service
 agent token, which every agent endpoint but the probes and `/metrics`
 requires.
 
-**The agent token.** The operator keeps one token in a Secret in its own
-namespace (`<release>-agent-token` with the chart; it creates it with a
-random value at its first start), and copies it into each cluster's auth
-Secret (`<cluster>-auth`, key `agent-token`). The agents read it from
-there, the operator and the backup Jobs send it, and the GUI reads it from
-the same Secret mounted as a file. The agent port is on the headless
-Service only.
+**The agent token.** Each cluster's agents take their own token, derived
+from the operator's secret and the cluster's identity: HMAC-SHA256 under
+the operator's key of the cluster's namespace, name and UID. The key is
+kept in a Secret in the operator's namespace (`<release>-agent-token` with
+the chart, key `token-key`; the operator creates it with a random value at
+its first start) and stays there. What reaches a cluster's namespace is
+that cluster's token only, in its auth Secret (`<cluster>-auth`, key
+`agent-token`): its agents read it from there, mounted, on every call,
+and its backup Jobs send it. One cluster's token tells nothing about
+another's, and a cluster made again under the same name gets a new one.
+The operator derives each cluster's token when it calls that cluster's
+agents, and so does the GUI, which mounts the operator's Secret as files.
+The agent port is on the headless Service only.
+
+When a cluster's token changes (an upgrade from 0.7.1 or earlier, when
+every cluster shared one token, or a new key), its auth Secret keeps the
+token it held before as `agent-token-previous` while the kubelet updates
+the agents' mounts. The operator and the backup Job send it only after a
+401 to the cluster's own token, and only that cluster's previous token.
+The operator asks every running agent of the cluster, with the new token
+alone, whether it takes it; once all do, or 30 minutes after the change,
+it removes the previous token. The `AgentTokenCurrent` condition says how
+far it is. An agent takes only what its mounted Secret holds.
 
 That single HTTP call is all the CronJob pod ever does. It never mounts
 the data PVC and never sees S3 credentials — those stay inside whichever

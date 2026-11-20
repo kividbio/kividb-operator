@@ -61,7 +61,7 @@ func TestConsolePromoteIsNotAFailover(t *testing.T) {
 	now := time.Now()
 	h.r.clock = func() time.Time { return now }
 	h.c.Annotations = map[string]string{kividbv1alpha1.ShardPromoteAnnotation: "s-0-1 " + now.Add(-3*time.Second).UTC().Format(time.RFC3339)}
-	if err := h.r.Agent.ClusterFailover(ctx, "10.0.0.2"); err != nil {
+	if err := h.r.agentFor(h.c).ClusterFailover(ctx, "10.0.0.2"); err != nil {
 		t.Fatal(err)
 	}
 	h.pass()
@@ -71,7 +71,7 @@ func TestConsolePromoteIsNotAFailover(t *testing.T) {
 
 	// A note from long ago is no such request: a move now is a failover.
 	h.c.Annotations[kividbv1alpha1.ShardPromoteAnnotation] = "s-1-1 " + now.Add(-time.Hour).UTC().Format(time.RFC3339)
-	if err := h.r.Agent.ClusterFailover(ctx, "10.0.1.2"); err != nil {
+	if err := h.r.agentFor(h.c).ClusterFailover(ctx, "10.0.1.2"); err != nil {
 		t.Fatal(err)
 	}
 	h.pass()

@@ -6,6 +6,31 @@ and versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+**Each cluster's agents take their own token** (GHSA-64qm-4rvx-2r8p).
+Until now one agent token was copied into every cluster's auth Secret, so
+whoever could read Secrets or pod environments in one cluster's namespace
+could run any command on every other cluster through its agents. Each
+cluster's agents now take their own token, derived from the operator's
+secret and the cluster's identity (namespace, name, UID); the operator's
+secret stays in its namespace. On upgrade the operator gives its Secret a
+new key (`token-key`), each cluster's pods roll once, and for about a
+minute, until the kubelet updates the mounted auth Secret, the operator,
+the GUI and the backup Jobs reach agents still on the old token with it,
+after a 401 only. The new `AgentTokenCurrent` condition is `True` once a
+cluster's agents all take their own token; then remove the old
+`agent-token` from the operator's Secret. In the watch-namespace install
+the operator's Role on its own Secret gains `update`. See
+[CONFIGURATION.md](docs/CONFIGURATION.md#the-agent-token) for the upgrade,
+how to check it, a downgrade, and changing the operator's secret.
+Reported by Parikalp Bhardwaj.
+
+**Agent NetworkPolicy, opt-in:** `agentNetworkPolicy.enabled` (chart) or
+`config/agent-network-policy` (kustomize) gives each cluster a
+NetworkPolicy that lets only the operator, the GUI and the cluster's own
+backup Jobs reach its agent port. Off by default; it adds `networkpolicies`
+to the operator's role. See
+[CONFIGURATION.md](docs/CONFIGURATION.md#agent-networkpolicy-opt-in).
+
 **Apply the new CRDs before `helm upgrade`:** Helm does not upgrade them.
 The `kividbclusters` CRD spec gains `failover.restartWaitSeconds`,
 `topologySpreadConstraints` and `priorityClassName`.

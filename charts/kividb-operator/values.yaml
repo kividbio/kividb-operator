@@ -112,6 +112,27 @@ agent:
       memory: 128Mi
 
 # -----------------------------------------------------------------------
+# Agent NetworkPolicy (off by default). On, the operator gives each
+# KividbCluster a NetworkPolicy, <cluster>-agent, that lets only the
+# operator's pods, the GUI's, the cluster's own backup Jobs and
+# extraPeers reach the agent port (8081) of its pods, besides everything
+# between the cluster's own pods and the client ports (the engine's, TLS,
+# the exporter's) from anywhere. It needs a CNI that enforces
+# NetworkPolicy, and adds create/update rights on networkpolicies to the
+# operator's role. NetworkPolicies add up: if your own policies already
+# restrict the cluster's client ports, leave this off and allow the agent
+# port in yours. See docs/CONFIGURATION.md.
+# -----------------------------------------------------------------------
+agentNetworkPolicy:
+  enabled: false
+  # More pods allowed to reach every cluster's agents, e.g. Prometheus
+  # when a ServiceMonitor scrapes the agents' /metrics:
+  #   - namespace: monitoring
+  #     podLabels:
+  #       app.kubernetes.io/name: prometheus
+  extraPeers: []
+
+# -----------------------------------------------------------------------
 # redis_exporter sidecar image (added by every KividbCluster's StatefulSet
 # only when that cluster's spec.monitoring.enabled is true -- not run by
 # this chart directly). Same informational-only role as `agent:` above:

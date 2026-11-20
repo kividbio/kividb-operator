@@ -224,7 +224,7 @@ func (r *KividbClusterReconciler) reconcileRestartedMasters(ctx context.Context,
 		if rm.attempts >= restartedMasterAttempts || (rm.attempts > 0 && now.Sub(rm.last) < restartedMasterRetry) {
 			continue
 		}
-		if ip := r.pauseWrites(ctx, m.pod, emptyMasterPause); ip != "" {
+		if ip := r.pauseWrites(ctx, c, m.pod, emptyMasterPause); ip != "" {
 			rm.masterIP = ip
 		}
 		mode := agentapi.FailoverForce
@@ -233,7 +233,7 @@ func (r *KividbClusterReconciler) reconcileRestartedMasters(ctx context.Context,
 		}
 		rm.attempts++
 		rm.last, rm.replica, rm.replicaKeys, rm.masterKeys = now, q.pod.Name, qk, mk
-		if err := r.Agent.ClusterFailoverMode(ctx, q.ip(), mode); err != nil {
+		if err := r.agentFor(c).ClusterFailoverMode(ctx, q.ip(), mode); err != nil {
 			rm.lastError = err.Error()
 			log.Error(err, "asking the replica to take over from the restarted master", "shard", s, "replica", q.pod.Name, "mode", mode)
 			continue
@@ -266,7 +266,7 @@ func onlyVoter(pods []*shardPod, m *shardPod) bool {
 // replica has taken over, or no longer holds more than the master (it
 // resynced from it after all, and its data is gone).
 func (r *KividbClusterReconciler) endRestartedMaster(ctx context.Context, c *kividbv1alpha1.KividbCluster, pods []*shardPod, rm *restartedMaster) {
-	r.unpauseWrites(ctx, rm.masterIP)
+	r.unpauseWrites(ctx, c, rm.masterIP)
 	rm.resolved = r.now()
 	took := r.now().Sub(rm.detected).Round(100 * time.Millisecond)
 	if m := shardMaster(pods, rm.shard); m != nil && m.pod.Name == rm.replica {

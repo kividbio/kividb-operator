@@ -754,7 +754,7 @@ func (h *formingHarness) moveDataDir(dir string) {
 	// Their engines, whose pods' specs do not say, have been asked where
 	// their files are, and have answered.
 	for _, p := range h.pods() {
-		h.r.engineDir(ctx, &p)
+		h.r.engineDir(ctx, h.c, &p)
 	}
 	h.r.engineDirs.wait()
 }

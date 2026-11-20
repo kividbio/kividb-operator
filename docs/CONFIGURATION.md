@@ -379,6 +379,129 @@ headless Service also carries the agent port (8081): the agent's API,
 which needs the agent token, is never on a Service that clients or the
 outside reach.
 
+### The agent token
+
+Each cluster's agents take their own token, derived from the operator's
+secret and the cluster's identity (its namespace, name and UID); the
+operator's secret stays in its namespace. The token is in the cluster's
+auth Secret, `<cluster>-auth`, key `agent-token`: whoever can read
+Secrets in a cluster's namespace can drive that cluster's agents, and no
+other cluster's. A cluster deleted and made again under the same name gets
+a new token. A sharded cluster's shards share their cluster's token.
+
+The operator's secret is the `token-key` of the Secret named by
+`--agent-token-secret` (with the chart, `<release>-agent-token` in the
+release namespace). The operator creates it at its first start. The GUI
+mounts the same Secret and derives each cluster's token as the operator
+does.
+
+**Upgrading from 0.7.1 or earlier.** Until 0.7.2 one token, the
+`agent-token` of the operator's Secret, was copied into every cluster's
+auth Secret. On its first start 0.7.2 gives the operator's Secret a new,
+random `token-key` (not one made from the old token, which was in every
+cluster's namespace), and on each cluster's next reconcile writes that
+cluster's own token into its auth Secret, keeping the old one there as
+`agent-token-previous`. What admins see:
+
+- each cluster's pods roll once, as for a new password (the token is part
+  of the auth generation; the 0.7.2 agent image rolls them anyway);
+- for about a minute, until the kubelet updates the mounted Secret, the
+  running agents still require the old token: the operator, the GUI and
+  the backup Job send it only after a 401 to the cluster's own token;
+- `AgentTokenCurrent` is `False`, reason `Rolling`, naming the pods still
+  on the old token, then `True`, reason `OwnToken`, with an
+  `AgentTokenRolled` Event, once every running agent takes the cluster's
+  own token. The operator then removes `agent-token-previous`. It stops
+  sending the previous token 30 minutes after the change in any case
+  (Event `AgentTokenFallbackEnded`, condition reason
+  `AgentsRefuseToken` or `AgentsUnreachable`): an agent that restarts
+  reads the current token from its mount.
+
+To see the clusters still on the shared token:
+
+```sh
+kubectl get kividbcluster -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,AGENT_TOKEN:.status.conditions[?(@.type=="AgentTokenCurrent")].reason'
+```
+
+Once every cluster shows `OwnToken`, remove the old shared token from the
+operator's Secret; nothing uses it any more:
+
+```sh
+kubectl -n <operator namespace> patch secret <release>-agent-token \
+  --type=json -p '[{"op":"remove","path":"/data/agent-token"}]'
+```
+
+**Downgrading** to 0.7.1 (`helm upgrade` with `--reset-values`, or the
+0.7.1 chart's own values) writes the shared token back into every auth
+Secret, and the pods roll for the older agent image. 0.7.1 has no
+fallback: until the kubelet updates a running agent's mount, about a
+minute, that agent answers the operator with a 401, and the operator
+cannot fail that cluster over meanwhile. Then every cluster's agents take
+the shared token again, with the exposure that brings. Upgrading again
+moves them to their own tokens as above.
+
+**Changing the operator's secret.** Rotating `token-key` rolls every
+cluster's token:
+
+```sh
+kubectl -n <operator namespace> patch secret <release>-agent-token \
+  --type=json -p '[{"op":"remove","path":"/data/token-key"}]'
+kubectl -n <operator namespace> rollout restart deployment <release>-manager
+```
+
+The operator reads the key at startup and makes a new one when there is
+none (or set your own 64-character hex `token-key` instead of removing
+it). Each cluster then moves to its new token as on an upgrade: its pods
+roll once, and `AgentTokenCurrent` follows it. The GUI reads the key from
+its mount again within about two minutes; until then, and until a
+cluster's agents have the new token, some of its calls may fail with a
+401 and succeed on a retry.
+
+No token is logged, put in an Event or a status, or written into a pod or
+Job spec: the agents and the backup Job take theirs with `secretKeyRef`s
+to the auth Secret.
+
+### Agent NetworkPolicy (opt-in)
+
+As defence in depth the operator can give each cluster a NetworkPolicy,
+`<cluster>-agent`, that lets only the operator's pods, the GUI's and the
+cluster's own backup Jobs reach the agent port (8081) of its pods. Off by
+default. With the chart:
+
+```yaml
+agentNetworkPolicy:
+  enabled: true
+  # Prometheus, if a ServiceMonitor scrapes the agents' /metrics:
+  extraPeers:
+    - namespace: monitoring
+      podLabels:
+        app.kubernetes.io/name: prometheus
+```
+
+Without the chart, `kubectl apply -k config/agent-network-policy` (a
+`config/default` overlay). Either way the operator runs with
+`--agent-network-policy --agent-network-policy-peers=<namespace>/<label>=<value>[,...][;...]`
+and its role gains `get`, `list`, `watch`, `create` and `update` on
+`networking.k8s.io` `networkpolicies`, which it has no rights to
+otherwise. Off, the operator never reads or writes NetworkPolicies, and
+one it made earlier stays until the cluster is deleted, or you delete it.
+
+The policy selects every pod of the cluster (every shard's) and allows:
+
+- the agent port from the peers (the operator's and the GUI's pods,
+  `extraPeers`) and from the cluster's backup Job pods;
+- everything from the cluster's own pods (replication, the cluster bus);
+- the client ports from anywhere: the engine's port, the TLS port, and
+  the exporter's (9121) with `spec.monitoring.enabled`.
+
+It does nothing without a CNI that enforces NetworkPolicy. Mind that
+NetworkPolicies add up: once a policy selects a pod, the pod takes only
+what some policy allows, and this one allows the client ports from
+everywhere. If your own policies already restrict who reaches the
+cluster's pods, leave this off and allow the agent port to the operator's
+and GUI's pods in yours. The kubelet's probes and preStop hook reach the
+agent from the node, which most CNIs let through regardless.
+
 ### `monitoring`
 
 ```yaml
@@ -1070,6 +1193,9 @@ status:
       reason: AppendOnlyFile
       message: "appendonly yes, appendfsync everysec: ..."
 ```
+
+`AgentTokenCurrent` says whether every agent of the cluster takes the
+cluster's own token (see [The agent token](#the-agent-token)).
 
 Other conditions come and go with what they report: `RolloutProgressing`,
 `ShardSwitchover`, `ExternallyAccessible`, `Bootstrapped` (a cluster with

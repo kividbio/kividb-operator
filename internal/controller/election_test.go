@@ -236,7 +236,7 @@ func TestFailover_AsksTheReplicasForTheirOffsetsAtOnce(t *testing.T) {
 	h.agents.roleDelay = map[string]time.Duration{"10.0.0.2": delay, "10.0.0.3": delay, "10.0.0.4": delay}
 	h.agents.liveOffset = map[string]int64{"10.0.0.4": 150}
 	start := time.Now()
-	name, unread := h.r.electLive(context.Background(), liveViews(h), "c1-0", "")
+	name, unread := h.r.electLive(context.Background(), h.cluster, liveViews(h), "c1-0", "")
 	// One after another takes 3*delay; at once, delay and some scheduling.
 	if took := time.Since(start); took >= 2*delay+delay/2 {
 		t.Errorf("reading three replicas that answer in %s took %s: one after another, not at once", delay, took)
@@ -252,7 +252,7 @@ func TestFailover_AsksAReplicaAgainWithinTheBudget(t *testing.T) {
 	h := newReplicasHarness(t)
 	h.agents.roleFails = map[string]int{"10.0.0.2": 2}
 	h.agents.liveOffset = map[string]int64{"10.0.0.2": 150}
-	name, unread := h.r.electLive(context.Background(), liveViews(h), "c1-0", "")
+	name, unread := h.r.electLive(context.Background(), h.cluster, liveViews(h), "c1-0", "")
 	if name != "c1-1" || len(unread) > 0 {
 		t.Errorf("picked %q, unread %v; want c1-1, read on a later try", name, unread)
 	}
@@ -265,7 +265,7 @@ func TestFailover_GivesUpOnTheReplicasAtOneDeadline(t *testing.T) {
 	h := newReplicasHarness(t)
 	h.agents.roleUnanswered = map[string]bool{"10.0.0.2": true, "10.0.0.3": true}
 	start := time.Now()
-	name, unread := h.r.electLive(context.Background(), liveViews(h), "c1-0", "")
+	name, unread := h.r.electLive(context.Background(), h.cluster, liveViews(h), "c1-0", "")
 	// One budget each would be 2*budget.
 	if took := time.Since(start); took > budget+300*time.Millisecond {
 		t.Errorf("two replicas that never answer took %s, more than the budget (%s)", took, budget)

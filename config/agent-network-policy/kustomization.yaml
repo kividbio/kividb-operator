@@ -1,0 +1,37 @@
+# kubectl apply -k config/agent-network-policy
+#
+# config/default, with each KividbCluster's agent NetworkPolicy on (see
+# docs/CONFIGURATION.md, "Agent NetworkPolicy"): the operator gives every
+# cluster a NetworkPolicy, <cluster>-agent, that lets only the operator's
+# pods, the GUI's (config/gui) and the cluster's own backup Jobs reach the
+# agent port (8081). Needs a CNI that enforces NetworkPolicy. Adds
+# networkpolicies to the operator's ClusterRole, which config/default
+# does not have.
+#
+# Prometheus scraping the agents' /metrics (spec.monitoring.serviceMonitor)
+# must be a peer too: add it to --agent-network-policy-peers below, as
+# ;<namespace>/<label>=<value>[,<label>=<value>].
+resources:
+  - ../default
+
+patches:
+  - target:
+      kind: Deployment
+      name: kividb-operator-manager
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --agent-network-policy
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --agent-network-policy-peers=kividb-operator-system/app.kubernetes.io/name=kividb-operator,app.kubernetes.io/component=manager;kividb-operator-system/app.kubernetes.io/name=kividb-operator-gui
+  - target:
+      kind: ClusterRole
+      name: kividb-operator-manager-role
+    patch: |-
+      - op: add
+        path: /rules/-
+        value:
+          apiGroups: [networking.k8s.io]
+          resources: [networkpolicies]
+          verbs: [get, list, watch, create, update]

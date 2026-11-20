@@ -51,7 +51,7 @@ func TestDesiredBackupCronJob(t *testing.T) {
 		if !containsArgPair(container.Args, "--targets", wantTargets) || !containsArgPair(container.Args, "--role", "master") {
 			t.Fatalf("args %v, want --targets %s --role master", container.Args, wantTargets)
 		}
-		if len(container.Env) != 1 || container.Env[0].Name != "AGENT_TOKEN" ||
+		if len(container.Env) != 2 || container.Env[0].Name != "AGENT_TOKEN" || container.Env[1].Name != "AGENT_TOKEN_PREVIOUS" ||
 			container.Env[0].ValueFrom.SecretKeyRef.Name != "demo-auth" || container.Env[0].ValueFrom.SecretKeyRef.Key != "agent-token" {
 			t.Fatalf("env %+v, want AGENT_TOKEN from demo-auth/agent-token", container.Env)
 		}

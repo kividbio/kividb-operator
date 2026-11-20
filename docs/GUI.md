@@ -209,6 +209,27 @@ Open <http://localhost:8090/>.
 | `WATCH_NAMESPACE` | (unset) | Restrict to one namespace |
 | `GUI_AUTH_USERNAME` / `GUI_AUTH_PASSWORD` | unset | The sign-in credentials (also accepted as Basic auth) |
 | `GUI_METRICS_DIR` | unset | Persist 24h metrics JSON here |
+| `AGENT_TOKEN_KEY_FILE` | `/etc/kividb-agent-token/token-key` | The operator's agent token key, from its mounted Secret |
+| `AGENT_TOKEN_KEY` | unset | The key itself, instead of the file (local runs) |
+| `AGENT_TOKEN_FILE` / `AGENT_TOKEN` | `/etc/kividb-agent-token/agent-token` / unset | The token shared before 0.7.2, sent only to clusters not yet on their own |
+
+### Agent tokens
+
+Each cluster's agents take their own token, derived from the operator's
+secret and the cluster's identity; the operator's secret stays in its
+namespace. The GUI mounts that Secret (read-only, as files, never through
+the API: its RBAC has no access to Secrets) and derives each cluster's
+token the way the operator does when it calls that cluster's agents (the
+console, the live view, a shard promote). The GUI therefore holds the
+operator's key: whoever controls the GUI's pod can reach every cluster's
+agents, as the GUI itself can through its console. Run it with the same
+care as the operator.
+
+While a cluster moves to its own token after an upgrade from 0.7.1 or
+earlier (its `AgentTokenCurrent` condition is not yet `True`), the GUI
+sends the old shared token after a 401, and only then. After the operator's
+key is changed, the GUI reads the new one from its mount within about two
+minutes; meanwhile some calls answer 401 and work on a retry.
 
 ## Deploying
 
@@ -246,7 +267,8 @@ services, events, statefulsets, cronjobs; `get`/`list` on storageclasses
 `kividbclusters`**; **`create` on `kividbdbops`**; **`delete` on pods**;
 **`get` on `pods/log`**; **`create` on `jobs`** (a snapshot, run from
 the backup CronJob); **`create` on `events`** (the `ShardSwitchover` Event of a shard
-promote). Never `secrets` via the API clients.
+promote). Never `secrets` via the API clients: the one Secret it reads,
+the operator's agent token Secret, is mounted.
 
 ## Building the image
 

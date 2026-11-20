@@ -122,16 +122,15 @@ type KividbClusterReconciler struct {
 
 	// clock is time.Now, unless a test sets it.
 	clock func() time.Time
+
+	// AgentNetworkPolicy (--agent-network-policy) gives each cluster a
+	// NetworkPolicy that lets only AgentPeers and the cluster's backup
+	// Jobs reach its agents (see networkpolicy.go).
+	AgentNetworkPolicy bool
+	AgentPeers         []AgentPeer
 }
 
 func (r *KividbClusterReconciler) scheme() *runtime.Scheme { return r.Scheme }
-
-func (r *KividbClusterReconciler) agentToken() string {
-	if r.Agent == nil {
-		return ""
-	}
-	return r.Agent.Token
-}
 
 //+kubebuilder:rbac:groups=kividb.io,resources=kividbclusters,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=kividb.io,resources=kividbclusters/status,verbs=get;update;patch
@@ -230,6 +229,10 @@ func (r *KividbClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	generations, aclContent, err := r.reconcileSecret(ctx, &c, aclConfig, secretValues, aclContent, defaultPassword)
 	if err != nil {
 		return r.reconcileHeld(ctx, &c, heldBack("ReconcileError", fmt.Errorf("reconciling secret: %w", err)))
+	}
+	if err := r.reconcileAgentNetworkPolicy(ctx, &c, kdbConfig); err != nil {
+		log.Error(err, "writing the agent NetworkPolicy")
+		r.warnOnChange(&c, "AgentNetworkPolicyFailed", err)
 	}
 	if isSharded(&c) {
 		return r.reconcileSharded(ctx, &c, kdbConfig, aclConfig, snapCfg, aclContent, defaultPassword, generations, nil)
@@ -338,6 +341,7 @@ func (r *KividbClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	r.reconcileAclReload(ctx, &c, podList.Items, aclContent, generations)
+	r.reconcileAgentToken(ctx, &c, podList.Items)
 	r.reconcileRoleChanges(ctx, &c, podList.Items, statuses, masterPod, generations)
 
 	r.notePersistence(&c, kdbConfig)
@@ -651,13 +655,15 @@ func (r *KividbClusterReconciler) reconcileSecret(ctx context.Context, c *kividb
 				return err
 			}
 		}
-		desired := desiredAuthSecret(c, aclContent, r.agentToken())
+		token := r.clusterAgentToken(c)
+		desired := desiredAuthSecret(c, aclContent, token)
 		secret.Labels = desired.Labels
 		secret.Type = desired.Type
 		secret.StringData = desired.StringData
 		secret.StringData[defaultCredentialKey] = strings.Join(aclDefaultCredentials(base), " ")
 		secret.StringData[defaultOverlapKey] = strings.Join(overlap, " ")
-		generations = bumpAuthGenerations(c, secret, aclContent, defaultPassword, r.agentToken())
+		r.notePreviousAgentToken(secret, token)
+		generations = bumpAuthGenerations(c, secret, aclContent, defaultPassword, token)
 		if len(overlap) > 0 {
 			generations.overlap = overlap
 			generations.defaultCredentials = aclDefaultCredentials(aclContent)

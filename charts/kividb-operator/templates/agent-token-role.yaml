@@ -18,6 +18,8 @@ rules:
       - {{ include "kividb-operator.fullname" . }}-agent-token
     verbs:
       - get
+      # To add the key to a Secret made by an operator before 0.7.2.
+      - update
   # create cannot be limited by resourceNames.
   - apiGroups:
       - ""
