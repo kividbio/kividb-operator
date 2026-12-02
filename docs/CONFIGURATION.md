@@ -614,7 +614,12 @@ container restart), it came back below the offset it had reached in its
 stream or with a new stream, and a replica that was in sync is ahead --
 and fails over to the replica holding the most instead; the restarted pod
 becomes its replica (`MasterRestartedBehind` and `Failover` Events), with
-its writes held until it is. With the append-only file on, a killed
+its writes held until it is. A master that comes back under a new
+`master_replid` with the recorded stream as its `master_replid2`, holding
+it through `second_repl_offset - 1` at or past the offset recorded there
+(engines from 1.3.0, resuming from their saved replication point), went on
+with that stream: it stays the master, and its replicas continue from it.
+With the append-only file on, a killed
 master comes back from it in a new stream. On engine 1.2.0 or later (a
 release candidate counts) with `aof-ack-after-write yes`, its default, it
 acknowledged a write only once the write was in the file; there, if it
