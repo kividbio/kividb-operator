@@ -63,6 +63,19 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
 
 ### Added
 
+- **A master that resumes its stream under a new replication ID stays the
+  master.** The agent also reports the engine's `master_replid2` and
+  `second_repl_offset` (INFO replication). When a master's engine restarts
+  under a new `master_replid` whose `master_replid2` is the stream the
+  operator recorded for it (`status.pods[].replID`), and
+  `second_repl_offset - 1` is at or past the offset recorded in that
+  stream, the operator recognises the same stream going on: the master
+  stays, and its replicas continue from it. A master in any other new
+  stream, or one ending before the recorded offset, is failed away from
+  as before (`MasterRestartedBehind`). With an agent that does not report
+  `master_replid2`, the operator behaves as before. KiviDB engines from
+  1.3.0 resume from their saved replication point this way.
+
 - **A change of `spec.storage.size` on a running cluster is no longer
   silently ignored.** A larger size sets the condition `StorageResizePending`
   and a Warning Event naming the StatefulSets whose volumes are smaller, with

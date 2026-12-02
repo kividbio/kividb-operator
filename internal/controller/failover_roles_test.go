@@ -822,6 +822,83 @@ func TestReconcileRoles_MasterRestartedInANewStreamWithTheAOF(t *testing.T) {
 	}
 }
 
+// A master that resumed from its saved replication point comes back with
+// a new run and a new stream ID, keeping the stream it was recorded in as
+// master_replid2, held through second_repl_offset - 1. Held through at
+// least the offset recorded for it, it went on from where it was and
+// stays the master, without the append-only file; ending before that
+// offset, or in another stream, or from an agent that reports no second
+// ID, it is failed away from as a master in a new stream is.
+func TestReconcileRoles_MasterResumedUnderANewID(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		offset       int64 // master_repl_offset now
+		replID2      string
+		second       int64 // second_repl_offset
+		wantFailover bool
+	}{
+		{"saved offset equal to the recorded one", 1000, "stream-a", 1001, false},
+		{"saved offset past the recorded one", 1200, "stream-a", 1201, false},
+		{"went on past the saved offset", 1500, "stream-a", 1001, false},
+		{"saved offset one below the recorded one", 999, "stream-a", 1000, true},
+		{"saved offset well below the recorded one", 700, "stream-a", 701, true},
+		{"offset now below the recorded one", 900, "stream-a", 1001, true},
+		{"agent without the second ID", 1000, "", 0, true},
+		{"second ID without an offset", 1000, "stream-a", 0, true},
+		{"unrelated second ID", 1000, "stream-x", 1001, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			restarted := masterRun(tc.offset, "stream-b", "run-2")
+			restarted.MasterReplID2, restarted.SecondReplOffset = tc.replID2, tc.second
+			h := newRolesHarness(t, "c1-0",
+				testPod{name: "c1-0", ip: "10.0.0.9", label: "master", ready: true, agent: restarted},
+				testPod{name: "c1-1", ip: "10.0.0.2", label: "replica", ready: true, agent: replicaOf("10.0.0.1", 1000)},
+			)
+			h.cluster.Status.Pods = []kividbv1alpha1.KividbPodStatus{
+				{Name: "c1-0", Role: kividbv1alpha1.RoleMaster, Ready: true, Synced: true, ReplicationOffset: 1000, ReplID: "stream-a", RunID: "run-1"},
+				{Name: "c1-1", Role: kividbv1alpha1.RoleReplica, Ready: true, Synced: true, ReplicationOffset: 1000},
+			}
+			want := "c1-0"
+			if tc.wantFailover {
+				want = "c1-1"
+			}
+			if m, failover := h.reconcile(); m != want || failover != tc.wantFailover {
+				t.Fatalf("master=%q failover=%v, want %s and failover=%v", m, failover, want, tc.wantFailover)
+			}
+			if !tc.wantFailover {
+				for _, call := range h.agents.calls {
+					if strings.HasPrefix(call, "promote") || strings.Contains(call, "PAUSE") {
+						t.Fatalf("unexpected agent call: %s", call)
+					}
+				}
+			}
+		})
+	}
+}
+
+// After a resumed master stays, its new stream is what is recorded for
+// it: a later restart is compared with that one.
+func TestReconcileRoles_ResumedMasterRecordsItsNewStream(t *testing.T) {
+	restarted := masterRun(1000, "stream-b", "run-2")
+	restarted.MasterReplID2, restarted.SecondReplOffset = "stream-a", 1001
+	h := newRolesHarness(t, "c1-0",
+		testPod{name: "c1-0", ip: "10.0.0.9", label: "master", ready: true, agent: restarted},
+		testPod{name: "c1-1", ip: "10.0.0.2", label: "replica", ready: true, agent: replicaOf("10.0.0.9", 1000)},
+	)
+	h.cluster.Status.Pods = []kividbv1alpha1.KividbPodStatus{
+		{Name: "c1-0", Role: kividbv1alpha1.RoleMaster, Ready: true, Synced: true, ReplicationOffset: 1000, ReplID: "stream-a", RunID: "run-1"},
+		{Name: "c1-1", Role: kividbv1alpha1.RoleReplica, Ready: true, Synced: true, ReplicationOffset: 1000},
+	}
+	if m, failover := h.pass(); m != "c1-0" || failover {
+		t.Fatalf("master=%q failover=%v, want c1-0 and no failover", m, failover)
+	}
+	for _, s := range h.cluster.Status.Pods {
+		if s.Name == "c1-0" && (s.ReplID != "stream-b" || s.RunID != "run-2" || s.ReplicationOffset != 1000) {
+			t.Fatalf("c1-0 recorded as replID=%q runID=%q offset=%d, want stream-b run-2 1000", s.ReplID, s.RunID, s.ReplicationOffset)
+		}
+	}
+}
+
 // A version is 1.2.0 or later only if it reads as one: anything else,
 // empty included, counts as older.
 func TestEngineAtLeast(t *testing.T) {

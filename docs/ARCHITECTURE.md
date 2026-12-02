@@ -193,7 +193,11 @@ does, in order:
    lost. The restarted master lost writes if it went on with its stream
    (`status.pods[].replID`, recorded only while the pod reports being that
    stream's master, and cleared when the role moves) from a lower offset,
-   or started a new stream, as a killed engine does; and a replica that
+   or started a new stream, as a killed engine does (a master that comes
+   back under a new `master_replid` with the recorded stream as its
+   `master_replid2`, holding it through `second_repl_offset - 1` at or
+   past the recorded offset, went on with that stream and stays the
+   master); and a replica that
    was in sync, and has not been resynced from it yet, holds more. Letting
    the replicas resync from it would drop, on every copy, the writes it
    acknowledged after its last snapshot; the replica holding the most is

@@ -61,6 +61,15 @@ type StatusResponse struct {
 	// position in that stream. A promotion, and a restart after a kill,
 	// start a new one. Absent on a replica, and from agents before 0.7.0.
 	MasterReplID string `json:"masterReplID,omitempty"`
+	// MasterReplID2 and SecondReplOffset: on a master that went on from an
+	// earlier stream under a new ID (an engine that resumed from its saved
+	// replication point), that earlier stream's ID (INFO replication
+	// master_replid2) and second_repl_offset: the master holds that stream
+	// up to offset SecondReplOffset-1 and goes on from there. Absent when
+	// the engine reports none (an ID of zeros, offset -1), on a replica,
+	// and from agents before 0.7.2.
+	MasterReplID2    string `json:"masterReplID2,omitempty"`
+	SecondReplOffset int64  `json:"secondReplOffset,omitempty"`
 	// RunID is the engine's run_id (INFO server): new every time the
 	// engine process starts. Absent from agents before 0.7.0.
 	RunID        string `json:"runID,omitempty"`

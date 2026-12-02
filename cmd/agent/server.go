@@ -232,6 +232,13 @@ func (s *server) queryStatus() (*agentapi.StatusResponse, error) {
 				out.ConnectedReplicas = &v
 			}
 			out.MasterReplID = fields["master_replid"]
+			// The stream it went on from under a new ID, if any. An
+			// engine with none reports an ID of zeros and -1.
+			if id2 := fields["master_replid2"]; strings.Trim(id2, "0") != "" {
+				if v, err := strconv.ParseInt(fields["second_repl_offset"], 10, 64); err == nil && v > 0 {
+					out.MasterReplID2, out.SecondReplOffset = id2, v
+				}
+			}
 		}
 	}
 	if info, err := c.Info("server"); err == nil {

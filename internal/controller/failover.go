@@ -678,7 +678,8 @@ const kividbContainerName = "kividb"
 //   - it then lost writes if it went on with its stream from a lower
 //     offset, or started a new stream (as an engine that was killed
 //     does); one that went on from where it was (a clean stop) lost
-//     nothing.
+//     nothing. So did one that went on from where it was under a new
+//     ID, keeping the old one as master_replid2 (resumedStream).
 //
 // It returns the most caught-up replica that was in sync and has not been
 // resynced from the restarted master yet (it is not following its current
@@ -694,6 +695,8 @@ func regressedMaster(last kividbv1alpha1.KividbPodStatus, pod *corev1.Pod, st *a
 	floor := st.ReplicationOffset
 	newStream := streams && st.MasterReplID != last.ReplID
 	switch {
+	case newStream && resumedStream(last, st):
+		return "", 0 // it went on from where it was, under a new ID
 	case newStream:
 		floor = 0 // a new stream: its offset is no position in the old one
 	case st.ReplicationOffset >= last.ReplicationOffset:
@@ -722,6 +725,28 @@ func regressedMaster(last kividbv1alpha1.KividbPodStatus, pod *corev1.Pod, st *a
 		}
 	}
 	return best, bestOffset
+}
+
+// resumedStream reports whether st's master, under a new replication ID,
+// holds the stream last was recorded in up to at least the offset
+// recorded there. An engine that resumes from its saved replication point
+// comes back with a new master_replid, keeps the old one as
+// master_replid2, and sets second_repl_offset to the saved offset plus
+// one: it holds the old stream through offset second_repl_offset - 1 (a
+// replica at that offset continues from it, one past it is resynced in
+// full), and its master_repl_offset starts there. last.ReplicationOffset
+// is the master_repl_offset read from ROLE while the pod was that
+// stream's master: the stream's length in bytes when last read, the same
+// measure as the saved offset. So every write seen in the stream is held
+// when second_repl_offset - 1 >= last.ReplicationOffset; one byte fewer
+// and the master lacks the end of what was read. Its offset now, which
+// goes on from the saved one, must not be below the recorded one either.
+// An agent that does not report master_replid2 (before 0.7.2) counts as
+// no, and the restart is taken as a new stream, as before.
+func resumedStream(last kividbv1alpha1.KividbPodStatus, st *agentapi.StatusResponse) bool {
+	return last.ReplID != "" && st.MasterReplID2 == last.ReplID &&
+		st.SecondReplOffset-1 >= last.ReplicationOffset &&
+		st.ReplicationOffset >= last.ReplicationOffset
 }
 
 // aofHoldsAckedWrites reports whether st's engine, killed, comes back
