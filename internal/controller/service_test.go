@@ -118,10 +118,9 @@ func TestMergeServiceMetadata(t *testing.T) {
 			if !reflect.DeepEqual(svc.Labels, tc.wantLabels) {
 				t.Errorf("labels %v, want %v", svc.Labels, tc.wantLabels)
 			}
-			if len(svc.Annotations) != 0 || len(tc.wantAnnotations) != 0 {
-				if !reflect.DeepEqual(svc.Annotations, tc.wantAnnotations) {
-					t.Errorf("annotations %v, want %v", svc.Annotations, tc.wantAnnotations)
-				}
+			// No annotations is the same whether the map is nil or empty.
+			if (len(svc.Annotations) != 0 || len(tc.wantAnnotations) != 0) && !reflect.DeepEqual(svc.Annotations, tc.wantAnnotations) {
+				t.Errorf("annotations %v, want %v", svc.Annotations, tc.wantAnnotations)
 			}
 			// A second pass changes nothing: the Service is not rewritten.
 			again := svc.DeepCopy()

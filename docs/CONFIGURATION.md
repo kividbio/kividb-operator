@@ -376,8 +376,9 @@ configurable) backing the StatefulSet's stable pod DNS names.
 The operator merges what it sets onto each Service's labels and
 annotations and leaves every other key alone, so an annotation from
 external-dns, a cloud controller or a policy webhook stays (#124). Its
-own labels (`app.kubernetes.io/*`, `kividb.io/cluster`,
-`kividb.io/service`, `kividb.io/shard`) win over another value. A key in
+own labels (`app.kubernetes.io/name`, `app.kubernetes.io/instance`,
+`app.kubernetes.io/managed-by`, `kividb.io/cluster`, `kividb.io/service`
+and `kividb.io/shard`) win over another value. A key in
 `annotations` wins too, and is removed from the Service when you remove
 it from the spec: the operator lists the keys it set in the Service's
 `kividb.io/service-annotations` annotation. Don't edit that one.

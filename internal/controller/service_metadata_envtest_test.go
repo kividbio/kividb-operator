@@ -106,12 +106,12 @@ func TestServiceMetadataEnvtest(t *testing.T) {
 	writeSvc := func(name string, change func(*corev1.Service)) {
 		t.Helper()
 		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			svc := getSvc(name)
-			if svc == nil {
-				return context.DeadlineExceeded
+			var svc corev1.Service
+			if err := c.Get(ctx, client.ObjectKey{Namespace: "default", Name: name}, &svc); err != nil {
+				return err
 			}
-			change(svc)
-			return c.Update(ctx, svc)
+			change(&svc)
+			return c.Update(ctx, &svc)
 		}); err != nil {
 			t.Fatalf("updating Service %s: %v", name, err)
 		}
