@@ -373,6 +373,15 @@ Service (`<cluster>-replicas`) load-balances reads across all replicas.
 There's also always a headless Service (`<cluster>-headless`, not
 configurable) backing the StatefulSet's stable pod DNS names.
 
+The operator merges what it sets onto each Service's labels and
+annotations and leaves every other key alone, so an annotation from
+external-dns, a cloud controller or a policy webhook stays (#124). Its
+own labels (`app.kubernetes.io/*`, `kividb.io/cluster`,
+`kividb.io/service`, `kividb.io/shard`) win over another value. A key in
+`annotations` wins too, and is removed from the Service when you remove
+it from the spec: the operator lists the keys it set in the Service's
+`kividb.io/service-annotations` annotation. Don't edit that one.
+
 The master and replica Services carry the kividb port and, when the
 cluster's `KividbConfig` enables TLS, the TLS port (named `tls`). Only the
 headless Service also carries the agent port (8081): the agent's API,

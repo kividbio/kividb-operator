@@ -1,11 +1,23 @@
 package controller
 
 import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
 	kividbv1alpha1 "github.com/kividbio/kividb-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
+
+// ServiceAnnotationsAnnotation records, on a Service, the annotation keys
+// the operator set on it from spec.services, sorted and comma-separated
+// (#124). A key in the record that the spec no longer has is removed from
+// the Service; a key not in it belongs to someone else and is left alone.
+const ServiceAnnotationsAnnotation = "kividb.io/service-annotations"
 
 // desiredHeadlessService backs the StatefulSet's stable network identity
 // (pod-name.<headless>.<ns>.svc.cluster.local). It selects every pod in the
@@ -106,4 +118,88 @@ func tlsServicePort(kdbConfig *kividbv1alpha1.KividbConfig) *corev1.ServicePort 
 		port = 6443
 	}
 	return &corev1.ServicePort{Name: "tls", Port: port, TargetPort: intstr.FromInt32(port)}
+}
+
+// applyService creates or updates one of the cluster's Services, replicated
+// or sharded. Its spec is the operator's; its labels and annotations are
+// merged (mergeServiceMetadata), so what others put there stays, and a
+// write of theirs does not start a reconcile that undoes it (#124).
+func (r *KividbClusterReconciler) applyService(ctx context.Context, c *kividbv1alpha1.KividbCluster, desired *corev1.Service) error {
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: c.Namespace}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
+		mergeServiceMetadata(svc, desired)
+		svc.Spec.Type = desired.Spec.Type
+		svc.Spec.Selector = desired.Spec.Selector
+		svc.Spec.Ports = desired.Spec.Ports
+		svc.Spec.PublishNotReadyAddresses = desired.Spec.PublishNotReadyAddresses
+		if desired.Spec.ClusterIP == corev1.ClusterIPNone {
+			svc.Spec.ClusterIP = corev1.ClusterIPNone
+		}
+		// Empty on every ClusterIP Service: the API server refuses source
+		// ranges on any other type.
+		svc.Spec.LoadBalancerIP = desired.Spec.LoadBalancerIP //nolint:staticcheck
+		svc.Spec.LoadBalancerSourceRanges = desired.Spec.LoadBalancerSourceRanges
+		return controllerutil.SetControllerReference(c, svc, r.scheme())
+	})
+	if err != nil {
+		return fmt.Errorf("service %s: %w", desired.Name, err)
+	}
+	return nil
+}
+
+// mergeServiceMetadata puts desired's labels and annotations on svc and
+// leaves every other key on it as it is.
+//
+// Labels: desired's are set, and win over another value.
+//
+// Annotations: desired's (from spec.services) are set and win, and their
+// keys are recorded in ServiceAnnotationsAnnotation, so that a key the spec
+// drops is removed. A Service an older operator made has no record, but
+// its annotations were replaced with desired's on every pass: desired's
+// keys are taken as the record, and nothing someone else set since is
+// removed.
+func mergeServiceMetadata(svc, desired *corev1.Service) {
+	for k, v := range desired.Labels {
+		if svc.Labels == nil {
+			svc.Labels = map[string]string{}
+		}
+		svc.Labels[k] = v
+	}
+
+	var owned []string
+	if rec, ok := svc.Annotations[ServiceAnnotationsAnnotation]; ok {
+		owned = strings.Split(rec, ",")
+	} else {
+		owned = serviceAnnotationKeys(desired.Annotations)
+	}
+	for _, k := range owned {
+		if _, keep := desired.Annotations[k]; !keep {
+			delete(svc.Annotations, k)
+		}
+	}
+	keys := serviceAnnotationKeys(desired.Annotations)
+	for _, k := range keys {
+		if svc.Annotations == nil {
+			svc.Annotations = map[string]string{}
+		}
+		svc.Annotations[k] = desired.Annotations[k]
+	}
+	if len(keys) == 0 {
+		delete(svc.Annotations, ServiceAnnotationsAnnotation)
+	} else {
+		svc.Annotations[ServiceAnnotationsAnnotation] = strings.Join(keys, ",")
+	}
+}
+
+// serviceAnnotationKeys are the keys of a, sorted, without the record's
+// own key: the spec cannot set it.
+func serviceAnnotationKeys(a map[string]string) []string {
+	keys := make([]string, 0, len(a))
+	for k := range a {
+		if k != "" && k != ServiceAnnotationsAnnotation {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
 }

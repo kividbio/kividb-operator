@@ -324,25 +324,6 @@ func desiredShardedServices(c *kividbv1alpha1.KividbCluster, kdbConfig *kividbv1
 	return out
 }
 
-func (r *KividbClusterReconciler) applyService(ctx context.Context, c *kividbv1alpha1.KividbCluster, desired *corev1.Service) error {
-	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: c.Namespace}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
-		svc.Labels = desired.Labels
-		svc.Spec.Type = desired.Spec.Type
-		svc.Spec.Selector = desired.Spec.Selector
-		svc.Spec.Ports = desired.Spec.Ports
-		svc.Spec.PublishNotReadyAddresses = desired.Spec.PublishNotReadyAddresses
-		if desired.Spec.ClusterIP == corev1.ClusterIPNone {
-			svc.Spec.ClusterIP = corev1.ClusterIPNone
-		}
-		return controllerutil.SetControllerReference(c, svc, r.scheme())
-	})
-	if err != nil {
-		return fmt.Errorf("service %s: %w", desired.Name, err)
-	}
-	return nil
-}
-
 func (r *KividbClusterReconciler) reconcileShardedServices(ctx context.Context, c *kividbv1alpha1.KividbCluster, kdbConfig *kividbv1alpha1.KividbConfig) error {
 	want := map[string]bool{}
 	for _, s := range desiredShardedServices(c, kdbConfig) {

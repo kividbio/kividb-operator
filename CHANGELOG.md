@@ -109,6 +109,18 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
 
 ### Fixed
 
+- **The operator no longer removes labels and annotations others put on
+  its Services** (#124). Each reconcile replaced every Service's labels
+  (and, on a replicated cluster, its annotations) with the operator's, so
+  a hand-added annotation (external-dns, a load-balancer setting) was
+  gone on the next pass, and a controller that writes its own (MetalLB, a
+  Kyverno mutate policy) kept rewriting the Service with the operator.
+  Now the operator's labels and the keys in
+  `spec.services.master|replicas.annotations` are set and win, and every
+  other key is left as it is. A key removed from the spec is still
+  removed from the Service: the operator lists the keys it set in
+  `kividb.io/service-annotations`. On upgrade only Service metadata
+  changes; no pod rolls.
 - **The StatefulSet's selector labels win over `spec.podLabels`** (#122).
   A `podLabels` key that sets `app.kubernetes.io/name`,
   `app.kubernetes.io/instance`, `kividb.io/cluster` or, on a sharded
