@@ -109,6 +109,10 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
 
 ### Fixed
 
+- **Sharded rollout: an outdated pod whose shard StatefulSet is gone is
+  skipped by the data-dir check.** Such a pod, seen while a cluster goes
+  from 4 shards to 3, has no replacement made from a template, so there is
+  no data-dir move to ask about.
 - **The StatefulSet's selector labels win over `spec.podLabels`** (#122).
   A `podLabels` key that sets `app.kubernetes.io/name`,
   `app.kubernetes.io/instance`, `kividb.io/cluster` or, on a sharded

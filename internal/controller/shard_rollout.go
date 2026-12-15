@@ -330,7 +330,13 @@ func (r *KividbClusterReconciler) reconcileShardedRollout(ctx context.Context, c
 	// does not cover it.
 	var moves []dataDirMove
 	for _, p := range outdated {
-		if m, ok := r.dataDirMoved(ctx, p.pod, stss[p.shard]); ok {
+		// A pod of a shard that is going away has no StatefulSet here, and no
+		// replacement made from a template: there is no move to ask about.
+		sts := stss[p.shard]
+		if sts == nil {
+			continue
+		}
+		if m, ok := r.dataDirMoved(ctx, p.pod, sts); ok {
 			moves = append(moves, m)
 		}
 	}
