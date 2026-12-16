@@ -15,8 +15,8 @@ description: |
   failover via a per-pod agent sidecar, scheduled S3-compatible backups, and
   (optionally) a management web GUI.
 type: application
-version: 0.7.1
-appVersion: "0.7.1"
+version: 0.7.2
+appVersion: "0.7.2"
 kubeVersion: ">=1.25.0-0"
 home: https://github.com/kividbio/kividb-operator
 icon: https://raw.githubusercontent.com/kividbio/kividb-operator/master/cmd/gui/static/kividb-logo.png
@@ -57,19 +57,17 @@ annotations:
       url: https://raw.githubusercontent.com/kividbio/kividb-operator/master/assets/gui-light.png
   artifacthub.io/changes: |
     - kind: changed
-      description: "Default engine image docker.io/kividb/kividb:v1.2.1"
-    - kind: fixed
-      description: "A switchover no longer hands over without holding writes when the engine refuses the pause (kividb 1.2.1)"
-    - kind: fixed
-      description: "A force-deleted master's last writes are no longer lost: the old master is fenced before a failover"
-    - kind: fixed
-      description: "A restore over a kept volume no longer mixes the snapshot with the earlier cluster's append-only file"
+      description: "Default engine image docker.io/kividb/kividb:v1.3.0"
     - kind: security
-      description: "Images: golang.org/x/net v0.62.0 (CVE-2026-78661, CVE-2026-97045), Go 1.26.11, distroless Debian 13 base"
+      description: "Each cluster's agents take their own token, derived from the operator's secret and the cluster's identity (GHSA-64qm-4rvx-2r8p)"
     - kind: added
-      description: "An OLM bundle for OperatorHub.io"
+      description: "Agent NetworkPolicy, opt-in: only the operator, the GUI and the cluster's backup Jobs reach an agent"
+    - kind: added
+      description: "topologySpreadConstraints and priorityClassName on KividbCluster; status.usedBy and a delete guard on the config CRDs"
+    - kind: changed
+      description: "A master that resumes its stream under a new replication ID stays the master; a larger spec.storage.size is reported, a smaller one refused"
     - kind: fixed
-      description: "Installs: the KividbDbOps CRD in config/default, the plain-YAML install, one manager selector for every install path"
+      description: "Failover elects by live offsets and waits for a force-deleted master; a rollout holds a shard master with no replica and no persistence"
   artifacthub.io/crds: |
     - kind: KividbCluster
       version: v1alpha1
@@ -102,7 +100,7 @@ annotations:
       metadata:
         name: kividb-sample
       spec:
-        image: docker.io/kividb/kividb:v1.2.1
+        image: docker.io/kividb/kividb:v1.3.0
         replicas: 2
         storage:
           size: 10Gi
