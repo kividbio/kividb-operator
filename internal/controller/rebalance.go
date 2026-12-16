@@ -218,7 +218,7 @@ func (r *KividbClusterReconciler) reconcileRebalance(ctx context.Context, c *kiv
 		if dest == nil || dest.status == nil {
 			return true // its pod is down: the task may resume, or be lost
 		}
-		task, found, err := r.Agent.ClusterMigrationStatus(ctx, dest.ip(), m.TaskID)
+		task, found, err := r.agentFor(c).ClusterMigrationStatus(ctx, dest.ip(), m.TaskID)
 		switch {
 		case err != nil:
 			log.Error(err, "rebalance: reading the migration task", "pod", m.DestPod)
@@ -306,7 +306,7 @@ func (r *KividbClusterReconciler) reconcileRebalance(ctx context.Context, c *kiv
 		log.Error(err, "rebalance: planned ranges")
 		return true
 	}
-	id, err := r.Agent.ClusterMigrationImport(ctx, dest.ip(), ranges)
+	id, err := r.agentFor(c).ClusterMigrationImport(ctx, dest.ip(), ranges)
 	if err != nil && strings.Contains(err.Error(), "already in progress") {
 		// This move is under way already: started by a pass that read the
 		// cluster before this one's status had landed. It ends with the

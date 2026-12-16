@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"os"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
@@ -42,9 +44,15 @@ func main() {
 	var defaultAgentImage string
 	flag.StringVar(&defaultAgentImage, "default-agent-image", "",
 		"Agent sidecar image for KividbClusters that do not set spec.agentImage (default: "+controller.DefaultAgentImage+").")
+	var agentNetworkPolicy bool
+	var agentPeers string
+	flag.BoolVar(&agentNetworkPolicy, "agent-network-policy", false,
+		"Give each KividbCluster a NetworkPolicy that lets only --agent-network-policy-peers and the cluster's backup Jobs reach its agents. Needs RBAC on networking.k8s.io networkpolicies.")
+	flag.StringVar(&agentPeers, "agent-network-policy-peers", "",
+		"With --agent-network-policy: the pods allowed to reach every cluster's agents, as namespace/key=value[,key=value], separated by ';' (the operator's, the GUI's, Prometheus' if it scrapes the agents).")
 	var agentTokenSecret string
 	flag.StringVar(&agentTokenSecret, "agent-token-secret", controller.DefaultAgentTokenSecret,
-		"Secret, in the operator's namespace (POD_NAMESPACE), holding the agent token; created with a random token if missing.")
+		"Secret, in the operator's namespace (POD_NAMESPACE), holding the key each cluster's agent token is derived from; created, or given a key, with a random one if it has none. The key never leaves this Secret.")
 
 	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
@@ -72,8 +80,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	// The agent token, read (or made) before the manager starts: every
-	// call to an agent needs it. The manager's own client reads from a
+	// The agent token key, read (or made) before the manager starts: every
+	// call to an agent needs a token derived from it. The manager's own client reads from a
 	// cache that is not running yet, so this uses a direct one.
 	namespace := os.Getenv("POD_NAMESPACE")
 	if namespace == "" {
@@ -84,10 +92,38 @@ func main() {
 		ctrl.Log.Error(err, "unable to build a Kubernetes client")
 		os.Exit(1)
 	}
-	agentToken, err := controller.EnsureAgentToken(context.Background(), direct, namespace, agentTokenSecret)
+	agentTokenKey, err := controller.EnsureAgentTokenKey(context.Background(), direct, namespace, agentTokenSecret)
 	if err != nil {
-		ctrl.Log.Error(err, "unable to read or create the agent token")
+		ctrl.Log.Error(err, "unable to read or create the agent token key")
 		os.Exit(1)
+	}
+
+	peers, err := controller.ParseAgentPeers(agentPeers)
+	if err == nil && agentNetworkPolicy && len(peers) == 0 {
+		err = fmt.Errorf("--agent-network-policy needs --agent-network-policy-peers: without them not even the operator could reach the agents")
+	}
+	if err != nil {
+		ctrl.Log.Error(err, "unable to read the agent network policy peers")
+		os.Exit(1)
+	}
+
+	if !agentNetworkPolicy {
+		// Turned off: remove the agent NetworkPolicies the operator made
+		// while it was on (only those), once, as the leader. Through the
+		// direct client, so that no NetworkPolicy informer is started.
+		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+			removed, err := controller.RemoveAgentNetworkPolicies(ctx, direct, watchNamespaces)
+			if len(removed) > 0 {
+				ctrl.Log.Info("--agent-network-policy is off: removed the agent NetworkPolicies made while it was on", "networkPolicies", removed)
+			}
+			if err != nil {
+				ctrl.Log.Error(err, "--agent-network-policy is off, but the agent NetworkPolicies made while it was on (<cluster>-agent) could not be removed: grant list and delete on networkpolicies, or delete them by hand")
+			}
+			return nil
+		})); err != nil {
+			ctrl.Log.Error(err, "unable to add the agent NetworkPolicy cleanup")
+			os.Exit(1)
+		}
 	}
 
 	if err := controller.SetupConfigIndexes(context.Background(), mgr.GetFieldIndexer()); err != nil {
@@ -96,10 +132,12 @@ func main() {
 	}
 
 	reconciler := &controller.KividbClusterReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Agent:    controller.NewAgentClient(agentTimeout, agentToken),
-		Recorder: mgr.GetEventRecorderFor("kividb-operator"),
+		Client:             mgr.GetClient(),
+		Scheme:             mgr.GetScheme(),
+		Agent:              controller.NewAgentClient(agentTimeout, agentTokenKey),
+		AgentNetworkPolicy: agentNetworkPolicy,
+		AgentPeers:         peers,
+		Recorder:           mgr.GetEventRecorderFor("kividb-operator"),
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		ctrl.Log.Error(err, "unable to create controller", "controller", "KividbCluster")

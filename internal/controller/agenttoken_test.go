@@ -26,27 +26,58 @@ func TestEnsureAgentTokenCreatesOnceAndKeepsIt(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
 	ctx := context.Background()
 
-	first, err := EnsureAgentToken(ctx, c, "ops", "agent-token")
+	first, err := EnsureAgentTokenKey(ctx, c, "ops", "agent-token")
 	if err != nil || len(first) != 64 {
 		t.Fatalf("first: %q, %v", first, err)
 	}
-	again, err := EnsureAgentToken(ctx, c, "ops", "agent-token")
+	again, err := EnsureAgentTokenKey(ctx, c, "ops", "agent-token")
 	if err != nil || again != first {
-		t.Fatalf("a second start made a new token: %q vs %q (%v)", again, first, err)
+		t.Fatalf("a second start made a new key: %q vs %q (%v)", again, first, err)
 	}
 	var s corev1.Secret
-	if err := c.Get(ctx, client.ObjectKey{Namespace: "ops", Name: "agent-token"}, &s); err != nil || string(s.Data[agentapi.TokenSecretKey]) != first {
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "ops", Name: "agent-token"}, &s); err != nil || string(s.Data[agentapi.TokenKeySecretKey]) != first {
 		t.Fatalf("Secret: %v %v", s.Data, err)
 	}
+	if _, ok := s.Data[agentapi.TokenSecretKey]; ok {
+		t.Fatal("a new install has a shared token")
+	}
 
-	// A Secret someone else made, with the key missing, is an error, not a
-	// silent empty token.
-	bad := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ops", Name: "empty"}}
-	if err := c.Create(ctx, bad); err != nil {
+	// A Secret without the key (one someone made by hand, empty) gets one.
+	bare := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ops", Name: "empty"}}
+	if err := c.Create(ctx, bare); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := EnsureAgentToken(ctx, c, "ops", "empty"); err == nil {
-		t.Fatal("accepted a Secret without the token")
+	if key, err := EnsureAgentTokenKey(ctx, c, "ops", "empty"); err != nil || len(key) != 64 {
+		t.Fatalf("empty Secret: %q, %v", key, err)
+	}
+}
+
+// An operator before 0.7.2 kept one token that every cluster shared, and
+// copied it into every cluster's namespace. The key is new, not made from
+// it: whoever read that token there must not be able to work out any
+// cluster's new one. The old token stays, for the GUI's fallback.
+func TestEnsureAgentTokenKeyAfterTheSharedToken(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	const shared = "5ba7ed0000000000000000000000000000000000000000000000000000000000"
+	old := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ops", Name: "agent-token"},
+		Data:       map[string][]byte{agentapi.TokenSecretKey: []byte(shared)},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(old).Build()
+	ctx := context.Background()
+	key, err := EnsureAgentTokenKey(ctx, c, "ops", "agent-token")
+	if err != nil || len(key) != 64 || key == shared {
+		t.Fatalf("key %q, %v", key, err)
+	}
+	var s corev1.Secret
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "ops", Name: "agent-token"}, &s); err != nil {
+		t.Fatal(err)
+	}
+	if string(s.Data[agentapi.TokenSecretKey]) != shared || string(s.Data[agentapi.TokenKeySecretKey]) != key {
+		t.Fatalf("Secret: %v", s.Data)
 	}
 }
 
@@ -58,8 +89,9 @@ func TestAgentClientSendsTheToken(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	a := NewAgentClient(time.Second, "s3cret")
-	a.http.Transport = rewriteTo(srv.URL)
+	base := NewAgentClient(time.Second, "key")
+	base.http.Transport = rewriteTo(srv.URL)
+	a := base.WithTokens("s3cret")
 	if _, err := a.Status(context.Background(), "10.0.0.1"); err != nil {
 		t.Fatal(err)
 	}

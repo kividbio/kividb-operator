@@ -43,7 +43,7 @@ Issues 1 to 11 have been fixed since 1.0.5. Issue 12 has not been
 re-tested since 1.0.5 final.
 
 Engine issues filed on GitHub since, that the operator works around or
-documents (0.7.1 targets engine 1.2.1):
+documents (0.7.2 targets engine 1.3.0):
 
 | Issue | What | Fixed in | What the operator does |
 |---|---|---|---|

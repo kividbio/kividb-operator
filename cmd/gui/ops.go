@@ -61,7 +61,12 @@ func (s *server) handleAPIExec(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, fmt.Errorf("pod has no IP yet"))
 		return
 	}
-	out, err := postAgentJSON(r.Context(), pod.Status.PodIP, "/exec", agentapi.ExecRequest{Args: body.Args})
+	c, err := s.getCluster(r.Context(), namespace, name)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, err)
+		return
+	}
+	out, err := postAgentJSON(r.Context(), agentTokens(c), pod.Status.PodIP, "/exec", agentapi.ExecRequest{Args: body.Args})
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, err)
 		return
@@ -165,6 +170,12 @@ func (s *server) handleAPILiveStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.requireNS(w, namespace) {
 		return
 	}
+	c, err := s.getCluster(r.Context(), namespace, name)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, err)
+		return
+	}
+	tokens := agentTokens(c)
 	pods, err := s.clientset.CoreV1().Pods(namespace).List(r.Context(), metav1.ListOptions{
 		LabelSelector: clusterLabelSelector(name),
 	})
@@ -201,7 +212,7 @@ func (s *server) handleAPILiveStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if p.Status.PodIP != "" {
-			if st, err := getAgentStatus(r.Context(), p.Status.PodIP); err != nil {
+			if st, err := getAgentStatus(r.Context(), tokens, p.Status.PodIP); err != nil {
 				rr.Error = err.Error()
 			} else {
 				rr.Role = string(st.Role)
@@ -223,7 +234,7 @@ func (s *server) handleAPILiveStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func postAgentJSON(ctx context.Context, podIP, path string, payload any) ([]byte, error) {
+func postAgentJSON(ctx context.Context, tokens []string, podIP, path string, payload any) ([]byte, error) {
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -233,8 +244,7 @@ func postAgentJSON(ctx context.Context, podIP, path string, payload any) ([]byte
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	agentapi.SetToken(req, agentToken())
-	client := &http.Client{Timeout: agentHTTPTimeout}
+	client := &http.Client{Timeout: agentHTTPTimeout, Transport: &agentapi.TokenTransport{Tokens: tokens}}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -247,13 +257,12 @@ func postAgentJSON(ctx context.Context, podIP, path string, payload any) ([]byte
 	return body, nil
 }
 
-func getAgentStatus(ctx context.Context, podIP string) (*agentapi.StatusResponse, error) {
+func getAgentStatus(ctx context.Context, tokens []string, podIP string) (*agentapi.StatusResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:8081/status", podIP), nil)
 	if err != nil {
 		return nil, err
 	}
-	agentapi.SetToken(req, agentToken())
-	client := &http.Client{Timeout: agentHTTPTimeout}
+	client := &http.Client{Timeout: agentHTTPTimeout, Transport: &agentapi.TokenTransport{Tokens: tokens}}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -464,7 +473,7 @@ func (s *server) handleAPIPromote(w http.ResponseWriter, r *http.Request) {
 		if err := s.ctrlClient.Patch(r.Context(), c, patch); err != nil {
 			log.Printf("noting the promote of %s on %s/%s: %v", body.Pod, namespace, name, err)
 		}
-		if _, err := s.postAgent(r.Context(), target.Status.PodIP, "/cluster/failover", nil); err != nil {
+		if _, err := s.postAgent(r.Context(), c, target.Status.PodIP, "/cluster/failover", nil); err != nil {
 			writeJSONError(w, http.StatusBadGateway, err)
 			return
 		}
@@ -506,11 +515,11 @@ func (s *server) handleAPIPromote(w http.ResponseWriter, r *http.Request) {
 const switchoverToAnnotation = "kividb.io/switchover-to"
 
 // postAgent is postAgentJSON, unless a test replaces it.
-func (s *server) postAgent(ctx context.Context, podIP, path string, payload any) ([]byte, error) {
+func (s *server) postAgent(ctx context.Context, c *kividbv1alpha1.KividbCluster, podIP, path string, payload any) ([]byte, error) {
 	if s.agentPost != nil {
 		return s.agentPost(ctx, podIP, path, payload)
 	}
-	return postAgentJSON(ctx, podIP, path, payload)
+	return postAgentJSON(ctx, agentTokens(c), podIP, path, payload)
 }
 
 // clusterEvent records an Event on cluster c, as the operator's own are,

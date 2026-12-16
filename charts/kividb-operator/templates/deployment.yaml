@@ -44,6 +44,10 @@ spec:
             - --agent-timeout={{ .Values.manager.agentTimeout }}
             - --default-agent-image={{ .Values.agent.image.repository }}:{{ .Values.agent.image.tag }}
             - --agent-token-secret={{ include "kividb-operator.fullname" . }}-agent-token
+            {{- if .Values.agentNetworkPolicy.enabled }}
+            - --agent-network-policy
+            - {{ printf "--agent-network-policy-peers=%s" (include "kividb-operator.agentPeers" .) | quote }}
+            {{- end }}
             {{- if .Values.leaderElection.enabled }}
             - --leader-elect
             {{- end }}

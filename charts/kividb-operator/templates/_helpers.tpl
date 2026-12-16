@@ -106,3 +106,23 @@ ClusterRole.
 {{- define "kividb-operator.gui.serviceAccountName" -}}
 {{- printf "%s-gui" (include "kividb-operator.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
+
+{{/*
+The pods allowed to reach every cluster's agents with
+agentNetworkPolicy.enabled, as --agent-network-policy-peers takes them:
+the operator's, the GUI's, and agentNetworkPolicy.extraPeers.
+*/}}
+{{- define "kividb-operator.agentPeers" -}}
+{{- $peers := list (printf "%s/app.kubernetes.io/name=%s,app.kubernetes.io/instance=%s" .Release.Namespace (include "kividb-operator.name" .) .Release.Name) -}}
+{{- if .Values.gui.enabled -}}
+{{- $peers = append $peers (printf "%s/app.kubernetes.io/name=%s-gui,app.kubernetes.io/instance=%s" .Release.Namespace (include "kividb-operator.name" .) .Release.Name) -}}
+{{- end -}}
+{{- range .Values.agentNetworkPolicy.extraPeers -}}
+{{- $sel := list -}}
+{{- range $k, $v := .podLabels -}}
+{{- $sel = append $sel (printf "%s=%s" $k $v) -}}
+{{- end -}}
+{{- $peers = append $peers (printf "%s/%s" .namespace (join "," $sel)) -}}
+{{- end -}}
+{{- join ";" $peers -}}
+{{- end -}}

@@ -133,7 +133,7 @@ before anything is created. **Copy** puts it on the clipboard for
 works and the manifest is shown, but nothing can be created.
 
 Default engine image when `spec.image` is empty:
-`docker.io/kividb/kividb:v1.2.1`.
+`docker.io/kividb/kividb:v1.3.0`.
 
 ### JSON API
 
@@ -209,6 +209,36 @@ Open <http://localhost:8090/>.
 | `WATCH_NAMESPACE` | (unset) | Restrict to one namespace |
 | `GUI_AUTH_USERNAME` / `GUI_AUTH_PASSWORD` | unset | The sign-in credentials (also accepted as Basic auth) |
 | `GUI_METRICS_DIR` | unset | Persist 24h metrics JSON here |
+| `AGENT_TOKEN_KEY_FILE` | `/etc/kividb-agent-token/token-key` | The operator's agent token key, from its mounted Secret |
+| `AGENT_TOKEN_KEY` | unset | The key itself, instead of the file (local runs) |
+| `AGENT_TOKEN_FILE` / `AGENT_TOKEN` | `/etc/kividb-agent-token/agent-token` / unset | The operator's `agent-token` value, which clusters created by 0.7.0 or 0.7.1 hold until their first reconcile; sent after a 401 only to clusters whose `AgentTokenCurrent` reason is `Rolling` (see below) |
+
+### Agent tokens
+
+Each cluster's agents take their own token, derived from the operator's
+secret and the cluster's identity; the operator's secret stays in its
+namespace. The GUI mounts that Secret (read-only, as files, never through
+the API: its RBAC has no access to Secrets) and derives each cluster's
+token the way the operator does when it calls that cluster's agents (the
+console, the live view, a shard promote). The GUI therefore holds the
+operator's key: whoever controls the GUI's pod can reach every cluster's
+agents, as the GUI itself can through its console. Run it with the same
+care as the operator.
+
+Clusters created by 0.7.0 or 0.7.1 hold a token from the operator's
+`agent-token` value until their first reconcile by this version. While
+such a cluster moves to its own token, the GUI sends that value after a
+401 to the cluster's own token, and only then: only while the cluster's
+`AgentTokenCurrent` condition is `False` with reason `Rolling`, and for at
+most 30 minutes after the condition turned `False` (its
+`lastTransitionTime`; a time more than a minute ahead of the GUI's clock
+ends it). With any other reason (`AgentsRefuseToken`, `AgentsUnreachable`),
+with `True`, or with no condition at all, the GUI sends the cluster's own
+token alone: a cluster the operator has not yet reconciled (no
+condition) is not reachable from the GUI until it has its own token (see
+[CONFIGURATION.md](CONFIGURATION.md#the-agent-token)). After the operator's
+key is changed, the GUI reads the new one from its mount within about two
+minutes; meanwhile some calls answer 401 and work on a retry.
 
 ## Deploying
 
@@ -246,10 +276,11 @@ services, events, statefulsets, cronjobs; `get`/`list` on storageclasses
 `kividbclusters`**; **`create` on `kividbdbops`**; **`delete` on pods**;
 **`get` on `pods/log`**; **`create` on `jobs`** (a snapshot, run from
 the backup CronJob); **`create` on `events`** (the `ShardSwitchover` Event of a shard
-promote). Never `secrets` via the API clients.
+promote). Never `secrets` via the API clients: the one Secret it reads,
+the operator's agent token Secret, is mounted.
 
 ## Building the image
 
 ```sh
-docker build -f Dockerfile.gui -t docker.io/kividb/kividb-operator-gui:0.7.1 .
+docker build -f Dockerfile.gui -t docker.io/kividb/kividb-operator-gui:0.7.2 .
 ```

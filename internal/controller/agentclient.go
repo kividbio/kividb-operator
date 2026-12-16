@@ -10,23 +10,43 @@ import (
 	"net/url"
 	"time"
 
+	kividbv1alpha1 "github.com/kividbio/kividb-operator/api/v1alpha1"
 	"github.com/kividbio/kividb-operator/internal/agentapi"
 )
 
 // AgentClient talks to the per-pod agent sidecar's HTTP API. One instance
 // is shared across every Reconcile call; it is safe for concurrent use
 // (http.Client is).
+//
+// Each cluster's agents take only their own token. The shared instance
+// sends none: ForCluster (via KividbClusterReconciler.agentFor) gives a
+// client that sends one cluster's.
 type AgentClient struct {
 	http *http.Client
-	// Token is the agent token: sent with every call, and copied into each
-	// cluster's auth Secret for its agents to require.
-	Token string
+	// key is the operator's agent token key: each cluster's token is
+	// derived from it (ClusterToken). It is never sent.
+	key string
 }
 
 // NewAgentClient builds an AgentClient with the given per-call timeout and
-// agent token.
-func NewAgentClient(timeout time.Duration, token string) *AgentClient {
-	return &AgentClient{http: &http.Client{Timeout: timeout}, Token: token}
+// agent token key.
+func NewAgentClient(timeout time.Duration, key string) *AgentClient {
+	return &AgentClient{http: &http.Client{Timeout: timeout}, key: key}
+}
+
+// ClusterToken is c's agent token: what its auth Secret holds and its
+// agents require.
+func (a *AgentClient) ClusterToken(c *kividbv1alpha1.KividbCluster) string {
+	return agentapi.ClusterToken(a.key, c.Namespace, c.Name, string(c.UID))
+}
+
+// WithTokens is a for sending tokens (see agentapi.TokenTransport): the
+// first with every call, each next one only after a 401 to the one
+// before.
+func (a *AgentClient) WithTokens(tokens ...string) *AgentClient {
+	hc := *a.http
+	hc.Transport = &agentapi.TokenTransport{Tokens: tokens, Base: a.http.Transport}
+	return &AgentClient{http: &hc, key: a.key}
 }
 
 func (a *AgentClient) url(podIP, path string) string {
@@ -38,7 +58,6 @@ func (a *AgentClient) Status(ctx context.Context, podIP string) (*agentapi.Statu
 	if err != nil {
 		return nil, err
 	}
-	agentapi.SetToken(req, a.Token)
 	resp, err := a.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -77,7 +96,6 @@ func (a *AgentClient) post(ctx context.Context, podIP, path string, payload any)
 		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	agentapi.SetToken(req, a.Token)
 	resp, err := a.http.Do(req)
 	if err != nil {
 		return 0, err
@@ -105,7 +123,6 @@ func (a *AgentClient) postJSON(ctx context.Context, podIP, path string, payload,
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	agentapi.SetToken(req, a.Token)
 	resp, err := a.http.Do(req)
 	if err != nil {
 		return err
@@ -133,7 +150,6 @@ func (a *AgentClient) ClusterStatus(ctx context.Context, podIP string) (*agentap
 	if err != nil {
 		return nil, err
 	}
-	agentapi.SetToken(req, a.Token)
 	resp, err := a.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -195,7 +211,6 @@ func (a *AgentClient) ClusterMigrationStatus(ctx context.Context, podIP, taskID 
 	if err != nil {
 		return task, false, err
 	}
-	agentapi.SetToken(req, a.Token)
 	resp, err := a.http.Do(req)
 	if err != nil {
 		return task, false, err
@@ -238,7 +253,7 @@ func (a *AgentClient) ExecWithin(ctx context.Context, timeout time.Duration, pod
 	timeout = max(timeout, a.http.Timeout)
 	hc := *a.http
 	hc.Timeout = timeout
-	longer := &AgentClient{http: &hc, Token: a.Token}
+	longer := &AgentClient{http: &hc, key: a.key}
 	return longer.exec(ctx, podIP, agentapi.ExecRequest{Args: args, TimeoutMs: agentWait(timeout).Milliseconds()})
 }
 
@@ -267,4 +282,20 @@ func (a *AgentClient) AclReload(ctx context.Context, podIP, fileHash string) (re
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// statusCode is the HTTP status the agent at podIP answers GET /status
+// with, 0 when it does not answer.
+func (a *AgentClient) statusCode(ctx context.Context, podIP string) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.url(podIP, "/status"), nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := a.http.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, nil
 }

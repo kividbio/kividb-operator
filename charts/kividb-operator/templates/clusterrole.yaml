@@ -206,4 +206,20 @@ rules:
       - create
       - update
       - delete
+  # Each KividbCluster's agent NetworkPolicy. With agentNetworkPolicy
+  # off, the operator removes, once at startup, the ones it made while it
+  # was on (list, delete); on, it also writes and watches them.
+  - apiGroups:
+      - networking.k8s.io
+    resources:
+      - networkpolicies
+    verbs:
+      - list
+      - delete
+      {{- if .Values.agentNetworkPolicy.enabled }}
+      - get
+      - watch
+      - create
+      - update
+      {{- end }}
 {{- end }}

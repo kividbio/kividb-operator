@@ -56,9 +56,9 @@ type authGenerations struct {
 // user's password on secret, advancing the matching counter whenever one
 // differs from what was recorded last time, and returns the counters.
 //
-// The agent token counts as part of the auth: the agents read it from their
-// environment at startup, so a new token needs the pods restarted, as a new
-// password does.
+// The agent token counts as part of the auth: a new token rolls the pods,
+// as a new password does, which also renews the AGENT_TOKEN they started
+// with (the agents themselves read the mounted token on every call).
 func bumpAuthGenerations(c *kividbv1alpha1.KividbCluster, secret *corev1.Secret, aclContent, defaultPassword, agentToken string) authGenerations {
 	if secret.Annotations == nil {
 		secret.Annotations = map[string]string{}
@@ -114,7 +114,7 @@ func (r *KividbClusterReconciler) reconcileAclReload(ctx context.Context, c *kiv
 			continue
 		}
 
-		reloaded, err := r.Agent.AclReload(ctx, p.Status.PodIP, fileHash)
+		reloaded, err := r.agentFor(c).AclReload(ctx, p.Status.PodIP, fileHash)
 		if err != nil && strings.Contains(err.Error(), "LOADING") {
 			// A replica loading the dataset from its master answers
 			// LOADING to everything; it reads the file anyway, and is
