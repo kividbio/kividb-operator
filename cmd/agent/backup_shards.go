@@ -141,7 +141,7 @@ func postJSONTimeout(ctx context.Context, url, token string, in, out any, timeou
 
 func doJSON(req *http.Request, token string, out any, timeout time.Duration) error {
 	agentapi.SetToken(req, token)
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	resp, err := (&http.Client{Timeout: timeout, Transport: agentTransport}).Do(req)
 	if err != nil {
 		return err
 	}

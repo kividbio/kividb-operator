@@ -754,7 +754,7 @@ func (h *formingHarness) moveDataDir(dir string) {
 	// Their engines, whose pods' specs do not say, have been asked where
 	// their files are, and have answered.
 	for _, p := range h.pods() {
-		h.r.engineDir(ctx, &p)
+		h.r.engineDir(ctx, h.c, &p)
 	}
 	h.r.engineDirs.wait()
 }
@@ -856,4 +856,22 @@ func TestShardedRolloutLeavesAStuckMasterWhoseDirMoves(t *testing.T) {
 	if deleted := h.rolloutPass(); slices.Contains(deleted, "s-0-0") {
 		t.Fatalf("replaced %v, want the stuck master s-0-0 left", deleted)
 	}
+}
+
+// A pod of a shard whose StatefulSet is gone (the shard is being removed) is
+// outdated, but no replacement is made from a template for it, so the
+// data-dir check has nothing to ask about it and skips it.
+func TestShardedRolloutSkipsTheDirCheckForAShardWithoutAStatefulSet(t *testing.T) {
+	h := formedForRollout(t, 2, 1)
+	ctx := context.Background()
+	gone := shardedPod(h.c, 2, 0, "10.0.2.1")
+	gone.Labels[appsv1.StatefulSetRevisionLabel] = "old"
+	if err := h.r.Create(ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+	observed := h.r.observeShardedPods(ctx, h.c, h.pods())
+	if !slices.ContainsFunc(observed, func(p *shardPod) bool { return p.pod.Name == gone.Name }) {
+		observed = append(observed, &shardPod{pod: gone, shard: 2})
+	}
+	h.r.reconcileShardedRollout(ctx, h.c, h.c.Status.DeepCopy(), observed, h.kdbConfig)
 }

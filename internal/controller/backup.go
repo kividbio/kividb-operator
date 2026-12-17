@@ -140,7 +140,7 @@ func desiredBackupCronJob(c *kividbv1alpha1.KividbCluster, snapCfg *kividbv1alph
 									Image:           agentImage(c),
 									ImagePullPolicy: pullPolicyOrDefault(c.Spec.ImagePullPolicy),
 									Args:            backupTriggerArgs(c, snapshotSourceRole(source), timeout),
-									Env:             []corev1.EnvVar{agentTokenEnv(c)},
+									Env:             []corev1.EnvVar{agentTokenEnv(c), previousAgentTokenEnv(c)},
 									Resources:       resources,
 								},
 							},

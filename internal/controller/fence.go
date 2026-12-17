@@ -132,7 +132,7 @@ func (r *KividbClusterReconciler) fenceOldMaster(ctx context.Context, c *kividbv
 	// One command each for the run and the pause: under a CPU limit every
 	// round trip to a loaded engine can take tens of milliseconds, and
 	// GET /status makes seven.
-	runID, err := r.runOf(ctx, last.PodIP)
+	runID, err := r.runOf(ctx, c, last.PodIP)
 	if err != nil {
 		return "", false, false, unfenced("no answer at %s (%v)", last.PodIP, err)
 	}
@@ -160,7 +160,7 @@ func (r *KividbClusterReconciler) fenceOldMaster(ctx context.Context, c *kividbv
 	var deadline time.Time
 	unanswered := false
 	for {
-		reply, err := r.Agent.ExecWithin(ctx, pauseCallTimeout, last.PodIP, "CLIENT", "PAUSE", pauseMs, "WRITE")
+		reply, err := r.agentFor(c).ExecWithin(ctx, pauseCallTimeout, last.PodIP, "CLIENT", "PAUSE", pauseMs, "WRITE")
 		if err == nil {
 			break
 		}
@@ -196,7 +196,7 @@ func (r *KividbClusterReconciler) fenceOldMaster(ctx context.Context, c *kividbv
 		// which was lost: it has waited for the replica already.
 		return last.PodIP, true, true, ""
 	}
-	ok, _, notYet := r.waitCaughtUp(ctx, last.PodIP, cand.pod.Status.PodIP, true)
+	ok, _, notYet := r.waitCaughtUp(ctx, c, last.PodIP, cand.pod.Status.PodIP, true)
 	if !ok {
 		log.Info("the replica has not caught up with the fenced master", "replica", cand.pod.Name, "why", notYet)
 		return last.PodIP, true, false, fmt.Sprintf("%s: promoting %s before it caught up with it (%s); writes %s acknowledged that %s does not have are lost",
@@ -217,8 +217,8 @@ func (r *KividbClusterReconciler) fenceOldMaster(ctx context.Context, c *kividbv
 // liveOffsetBudget, which is not known to be a broken link. It also says
 // which is nearest, in words that do not change from one pass to the next:
 // the status is written on each, and a write starts the next pass.
-func (r *KividbClusterReconciler) farBehind(ctx context.Context, last kividbv1alpha1.KividbPodStatus, views map[string]*podView, exclude string) (string, bool) {
-	m, err := r.roleOf(ctx, last.PodIP)
+func (r *KividbClusterReconciler) farBehind(ctx context.Context, c *kividbv1alpha1.KividbCluster, last kividbv1alpha1.KividbPodStatus, views map[string]*podView, exclude string) (string, bool) {
+	m, err := r.roleOf(ctx, c, last.PodIP)
 	if err != nil || !m.master {
 		return "", false
 	}
@@ -244,7 +244,7 @@ func (r *KividbClusterReconciler) farBehind(ctx context.Context, last kividbv1al
 		wg.Add(1)
 		go func(rd *reading, ip string) {
 			defer wg.Done()
-			role, err := r.roleOf(rctx, ip)
+			role, err := r.roleOf(rctx, c, ip)
 			rd.role, rd.ok = role, err == nil
 		}(&readings[i], views[name].pod.Status.PodIP)
 	}
@@ -335,7 +335,7 @@ func (r *KividbClusterReconciler) demoteFencedMaster(ctx context.Context, c *kiv
 		forget()
 		return ""
 	}
-	runID, err := r.runOf(ctx, fm.PodIP)
+	runID, err := r.runOf(ctx, c, fm.PodIP)
 	if err != nil {
 		if tries.misses++; tries.misses < fencedMasterMisses {
 			log.Info("the fenced master did not answer; asking again", "error", err.Error(), "in", fencedMasterRetry)
@@ -353,10 +353,10 @@ func (r *KividbClusterReconciler) demoteFencedMaster(ctx context.Context, c *kiv
 	}
 	// The engine may wait out a write in progress before it answers, as for
 	// the fence's own pause.
-	if _, err := r.Agent.ExecWithin(ctx, pauseCallTimeout, fm.PodIP, "CLIENT", "PAUSE", strconv.FormatInt(fencePause(c).Milliseconds(), 10), "WRITE"); err != nil {
+	if _, err := r.agentFor(c).ExecWithin(ctx, pauseCallTimeout, fm.PodIP, "CLIENT", "PAUSE", strconv.FormatInt(fencePause(c).Milliseconds(), 10), "WRITE"); err != nil {
 		log.Info("could not hold the fenced master's writes again", "error", err.Error())
 	}
-	if err := r.Agent.ReplicaOf(ctx, fm.PodIP, masterIP, port); err != nil {
+	if err := r.agentFor(c).ReplicaOf(ctx, fm.PodIP, masterIP, port); err != nil {
 		log.Info("could not make the fenced master a replica of the new master; trying again", "error", err.Error(), "in", fencedMasterRetry)
 		if !tries.warned {
 			// Once: the retries show in the log.
@@ -367,7 +367,7 @@ func (r *KividbClusterReconciler) demoteFencedMaster(ctx context.Context, c *kiv
 		}
 		return ""
 	}
-	r.releaseDemotedMaster(ctx, fm.PodIP)
+	r.releaseDemotedMaster(ctx, c, fm.PodIP)
 	log.Info("made the fenced master a replica of the new master and released it")
 	forget()
 	return fm.PodIP
@@ -398,11 +398,11 @@ func (r *KividbClusterReconciler) fencedTries(key string, fm kividbv1alpha1.Fenc
 // runOf is the run ID of the engine at ip (INFO server). A request that
 // times out is sent again for fenceRunCheckTimeout -- a slow engine is
 // there -- but not one that is refused or finds no route: nothing is.
-func (r *KividbClusterReconciler) runOf(ctx context.Context, ip string) (string, error) {
+func (r *KividbClusterReconciler) runOf(ctx context.Context, c *kividbv1alpha1.KividbCluster, ip string) (string, error) {
 	deadline := time.Now().Add(fenceRunCheckTimeout)
 	for {
 		actx, cancel := context.WithTimeout(ctx, fenceTimeout)
-		info, err := r.Agent.Exec(actx, ip, "INFO", "server")
+		info, err := r.agentFor(c).Exec(actx, ip, "INFO", "server")
 		cancel()
 		if err == nil {
 			return infoField(info.Str, "run_id"), nil
@@ -437,11 +437,11 @@ func pauseUnsupported(err error) bool {
 // that they reconnect through the master Service and the writes it held
 // fail on the dropped connections instead of landing; then the pause is
 // lifted. On an engine that was not paused, UNPAUSE does nothing.
-func (r *KividbClusterReconciler) releaseDemotedMaster(ctx context.Context, ip string) {
-	if _, err := r.Agent.Exec(ctx, ip, "CLIENT", "KILL", "TYPE", "normal"); err != nil {
+func (r *KividbClusterReconciler) releaseDemotedMaster(ctx context.Context, c *kividbv1alpha1.KividbCluster, ip string) {
+	if _, err := r.agentFor(c).Exec(ctx, ip, "CLIENT", "KILL", "TYPE", "normal"); err != nil {
 		logf.FromContext(ctx).V(1).Info("disconnecting a demoted master's clients", "ip", ip, "error", err.Error())
 	}
-	r.unpauseWrites(ctx, ip)
+	r.unpauseWrites(ctx, c, ip)
 }
 
 // infoField is the value of key in an INFO reply ("key:value" lines), or

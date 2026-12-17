@@ -54,7 +54,7 @@ manager:
 
   image:
     repository: docker.io/kividb/kividb-operator
-    tag: "0.7.1"
+    tag: "0.7.2"
     pullPolicy: IfNotPresent
 
   resources:
@@ -101,7 +101,7 @@ manager:
 agent:
   image:
     repository: docker.io/kividb/kividb-operator-agent
-    tag: "0.7.1"
+    tag: "0.7.2"
     pullPolicy: IfNotPresent
   resources:
     requests:
@@ -110,6 +110,32 @@ agent:
     limits:
       cpu: 100m
       memory: 128Mi
+
+# -----------------------------------------------------------------------
+# Agent NetworkPolicy (off by default). On, the operator gives each
+# KividbCluster a NetworkPolicy, <cluster>-agent, that lets only the
+# operator's pods, the GUI's, the cluster's own backup Jobs and
+# extraPeers reach the agent port (8081) of its pods, besides everything
+# between the cluster's own pods and the client ports (the engine's, TLS,
+# the exporter's) from anywhere. It needs a CNI that enforces
+# NetworkPolicy (with one that does not, it protects nothing), and adds
+# get/watch/create/update on networkpolicies to the operator's role (off,
+# the role keeps list/delete, to remove the policies made while it was
+# on). Do not turn it on while the operator, the GUI or Prometheus runs
+# with hostNetwork: they connect from the node's address, which no pod
+# selector matches, and failover would stop. NetworkPolicies add up: if
+# your own policies already restrict the cluster's client ports, leave
+# this off and allow the agent port in yours. See docs/CONFIGURATION.md.
+# -----------------------------------------------------------------------
+agentNetworkPolicy:
+  enabled: false
+  # More pods allowed to reach every cluster's agents. Whatever scrapes
+  # the agents' /metrics on port 8081 (Prometheus, with a ServiceMonitor)
+  # must be added here, or its scrapes are dropped:
+  #   - namespace: monitoring
+  #     podLabels:
+  #       app.kubernetes.io/name: prometheus
+  extraPeers: []
 
 # -----------------------------------------------------------------------
 # redis_exporter sidecar image (added by every KividbCluster's StatefulSet
@@ -142,7 +168,7 @@ gui:
 
   image:
     repository: docker.io/kividb/kividb-operator-gui
-    tag: "0.7.1"
+    tag: "0.7.2"
     pullPolicy: IfNotPresent
 
   service:

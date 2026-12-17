@@ -22,7 +22,7 @@ With Helm 3.9+ on Kubernetes 1.27+:
 
 ```bash
 helm install kividb-operator oci://ghcr.io/kividbio/kividb-operator-chart \
-  --version 0.7.1 -n kividb-operator-system --create-namespace
+  --version 0.7.2 -n kividb-operator-system --create-namespace
 ```
 
 This installs the CRDs, the operator and its web dashboard. To install
@@ -143,13 +143,11 @@ More screenshots and setup: [docs/GUI.md](docs/GUI.md).
 
 ## Status
 
-The operator is at **0.7.1** ([CHANGELOG.md](CHANGELOG.md)). It runs KiviDB
-**v1.2.1** when `spec.image` is unset. KiviDB 1.2.2 is out, with a fix for
-servers that use search indexes; to run it, set
-`spec.image: docker.io/kividb/kividb:v1.2.2`. Before upgrading the operator,
-read the CHANGELOG's "Read before upgrading": an upgrade restarts every
-cluster that leaves its images unset. The API is `kividb.io/v1alpha1` and
-may still change.
+The operator is at **0.7.2** ([CHANGELOG.md](CHANGELOG.md)). It runs KiviDB
+**v1.3.0** when `spec.image` is unset. Before upgrading the operator, read
+the CHANGELOG's "Read before upgrading": an upgrade restarts every cluster,
+and one that leaves its images unset moves to engine 1.3.0. The API is
+`kividb.io/v1alpha1` and may still change.
 
 ## License
 

@@ -21,6 +21,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -122,16 +123,15 @@ type KividbClusterReconciler struct {
 
 	// clock is time.Now, unless a test sets it.
 	clock func() time.Time
+
+	// AgentNetworkPolicy (--agent-network-policy) gives each cluster a
+	// NetworkPolicy that lets only AgentPeers and the cluster's backup
+	// Jobs reach its agents (see networkpolicy.go).
+	AgentNetworkPolicy bool
+	AgentPeers         []AgentPeer
 }
 
 func (r *KividbClusterReconciler) scheme() *runtime.Scheme { return r.Scheme }
-
-func (r *KividbClusterReconciler) agentToken() string {
-	if r.Agent == nil {
-		return ""
-	}
-	return r.Agent.Token
-}
 
 //+kubebuilder:rbac:groups=kividb.io,resources=kividbclusters,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=kividb.io,resources=kividbclusters/status,verbs=get;update;patch
@@ -147,6 +147,7 @@ func (r *KividbClusterReconciler) agentToken() string {
 //+kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;patch;delete
 //+kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 //+kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;create;update;delete
+//+kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=list;delete
 
 // Reconcile implements the main control loop for a single KividbCluster.
 func (r *KividbClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -230,6 +231,10 @@ func (r *KividbClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	generations, aclContent, err := r.reconcileSecret(ctx, &c, aclConfig, secretValues, aclContent, defaultPassword)
 	if err != nil {
 		return r.reconcileHeld(ctx, &c, heldBack("ReconcileError", fmt.Errorf("reconciling secret: %w", err)))
+	}
+	if err := r.reconcileAgentNetworkPolicy(ctx, &c, kdbConfig); err != nil {
+		log.Error(err, "writing the agent NetworkPolicy")
+		r.warnOnChange(&c, "AgentNetworkPolicyFailed", err)
 	}
 	if isSharded(&c) {
 		return r.reconcileSharded(ctx, &c, kdbConfig, aclConfig, snapCfg, aclContent, defaultPassword, generations, nil)
@@ -338,6 +343,7 @@ func (r *KividbClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	r.reconcileAclReload(ctx, &c, podList.Items, aclContent, generations)
+	r.reconcileAgentToken(ctx, &c, podList.Items)
 	r.reconcileRoleChanges(ctx, &c, podList.Items, statuses, masterPod, generations)
 
 	r.notePersistence(&c, kdbConfig)
@@ -651,13 +657,15 @@ func (r *KividbClusterReconciler) reconcileSecret(ctx context.Context, c *kividb
 				return err
 			}
 		}
-		desired := desiredAuthSecret(c, aclContent, r.agentToken())
+		token := r.clusterAgentToken(c)
+		desired := desiredAuthSecret(c, aclContent, token)
 		secret.Labels = desired.Labels
 		secret.Type = desired.Type
 		secret.StringData = desired.StringData
 		secret.StringData[defaultCredentialKey] = strings.Join(aclDefaultCredentials(base), " ")
 		secret.StringData[defaultOverlapKey] = strings.Join(overlap, " ")
-		generations = bumpAuthGenerations(c, secret, aclContent, defaultPassword, r.agentToken())
+		r.notePreviousAgentToken(secret, token)
+		generations = bumpAuthGenerations(c, secret, aclContent, defaultPassword, token)
 		if len(overlap) > 0 {
 			generations.overlap = overlap
 			generations.defaultCredentials = aclDefaultCredentials(aclContent)
@@ -1122,9 +1130,15 @@ func findCondition(conditions []metav1.Condition, conditionType string) *metav1.
 // SetupWithManager wires the controller into the manager, watching
 // KividbCluster objects plus the child objects it owns so external edits
 // (e.g. `kubectl edit statefulset`) get reconciled back to the desired
-// state, and Pod status changes trigger prompt failover checks.
+// state, and Pod status changes trigger prompt failover checks. The agent
+// NetworkPolicies are watched only with AgentNetworkPolicy: without it the
+// operator has no rights to watch them.
 func (r *KividbClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr)
+	if r.AgentNetworkPolicy {
+		b = b.Owns(&networkingv1.NetworkPolicy{})
+	}
+	return b.
 		For(&kividbv1alpha1.KividbCluster{}).
 		Owns(&appsv1.StatefulSet{}).
 		Owns(&corev1.Service{}).

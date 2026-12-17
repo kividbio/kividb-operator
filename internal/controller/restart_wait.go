@@ -90,7 +90,7 @@ func (r *KividbClusterReconciler) waitForUnsynced(ctx context.Context, c *kividb
 		return nil
 	}
 	if last.PodIP != "" && last.RunID != "" {
-		if runID, err := r.runOf(ctx, last.PodIP); err == nil && runID == last.RunID {
+		if runID, err := r.runOf(ctx, c, last.PodIP); err == nil && runID == last.RunID {
 			return nil
 		}
 	}
@@ -180,7 +180,7 @@ func (r *KividbClusterReconciler) waitForRestart(ctx context.Context, c *kividbv
 		// downtime. The fence says why it cannot hold it either.
 		return ended("%s: no longer waited for: no address or engine run recorded for it; failing over", name)
 	}
-	if runID, err := r.runOf(ctx, last.PodIP); err == nil && runID == last.RunID {
+	if runID, err := r.runOf(ctx, c, last.PodIP); err == nil && runID == last.RunID {
 		return ended("%s: no longer waited for: its engine answers at its address again, and its writes are held before the failover", name)
 	}
 	now := r.now()

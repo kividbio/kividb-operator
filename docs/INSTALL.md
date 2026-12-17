@@ -62,7 +62,8 @@ helm install kividb-operator charts/kividb-operator \
 Both get `WATCH_NAMESPACE=team-a`, and their RBAC is rendered as Roles and
 RoleBindings in `team-a` instead of ClusterRoles and ClusterRoleBindings.
 The CRDs stay cluster-scoped. If `team-a` is not the release namespace, a
-small Role there lets the manager read and create its agent token Secret.
+small Role there lets the manager read, create and update its agent token
+Secret (update: to give a Secret made by 0.7.0 or 0.7.1 its key).
 The GUI keeps one cluster-wide permission, `get`/`list` on StorageClasses,
 for its create form: StorageClasses are cluster-scoped, so a Role cannot
 grant them.

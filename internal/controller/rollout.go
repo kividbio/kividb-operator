@@ -275,7 +275,7 @@ func (r *KividbClusterReconciler) reconcileRollout(ctx context.Context, c *kivid
 	if c.Spec.Replicas == 0 {
 		var moves []dataDirMove
 		for _, p := range outdated {
-			if m, ok := r.dataDirMoved(ctx, p, &sts); ok {
+			if m, ok := r.dataDirMoved(ctx, c, p, &sts); ok {
 				moves = append(moves, m)
 			}
 		}
@@ -294,7 +294,7 @@ func (r *KividbClusterReconciler) reconcileRollout(ctx context.Context, c *kivid
 		// volume, where its replacement would not look, and a master's
 		// replicas would sync from that. Below, it is replaced as a
 		// replica, once the others are healthy, and resyncs (#112).
-		if _, moves := r.dataDirMoved(ctx, p, &sts); moves {
+		if _, moves := r.dataDirMoved(ctx, c, p, &sts); moves {
 			continue
 		}
 		log.Info("rollout: replacing unready pod on an outdated template", "pod", p.Name)

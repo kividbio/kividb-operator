@@ -721,3 +721,23 @@ func desiredStatefulSet(c *kividbv1alpha1.KividbCluster, kdbConfig *kividbv1alph
 		},
 	}
 }
+
+// previousAgentTokenEnv is AGENT_TOKEN_PREVIOUS from the cluster's auth
+// Secret, for the backup Job: the token the cluster's agents may still
+// require for about a minute after it changed (see
+// agentapi.PreviousTokenSecretKey). Optional: mostly there is none. A
+// secretKeyRef, as AGENT_TOKEN is, so that no token is ever written into
+// the Job's spec.
+func previousAgentTokenEnv(c *kividbv1alpha1.KividbCluster) corev1.EnvVar {
+	optional := true
+	return corev1.EnvVar{
+		Name: agentapi.PreviousTokenEnv,
+		ValueFrom: &corev1.EnvVarSource{
+			SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: secretName(c)},
+				Key:                  agentapi.PreviousTokenSecretKey,
+				Optional:             &optional,
+			},
+		},
+	}
+}

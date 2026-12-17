@@ -119,12 +119,12 @@ func (r *KividbClusterReconciler) observeShardedPods(ctx context.Context, c *kiv
 			if !sp.ready {
 				pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 				defer cancel()
-				if st, err := r.Agent.ClusterStatus(pctx, sp.ip()); err == nil && st.Enabled && st.MyID != "" {
+				if st, err := r.agentFor(c).ClusterStatus(pctx, sp.ip()); err == nil && st.Enabled && st.MyID != "" {
 					sp.probe = st
 				}
 				return
 			}
-			if st, err := r.Agent.ClusterStatus(ctx, sp.ip()); err == nil && st.Enabled && st.MyID != "" {
+			if st, err := r.agentFor(c).ClusterStatus(ctx, sp.ip()); err == nil && st.Enabled && st.MyID != "" {
 				sp.status = st
 			}
 		}(sp)
@@ -273,7 +273,7 @@ func (r *KividbClusterReconciler) reconcileClusterTopology(ctx context.Context, 
 			continue
 		}
 		if want := announceTarget(c, p, exposed); p.status.Hostname != want {
-			do("announce "+p.pod.Name, func() error { return r.Agent.ClusterAnnounce(ctx, p.ip(), want) })
+			do("announce "+p.pod.Name, func() error { return r.agentFor(c).ClusterAnnounce(ctx, p.ip(), want) })
 		}
 	}
 
@@ -296,7 +296,7 @@ func (r *KividbClusterReconciler) reconcileClusterTopology(ctx context.Context, 
 		if known && seen.Has("handshake") {
 			continue
 		}
-		do("meet "+p.pod.Name, func() error { return r.Agent.ClusterMeet(ctx, v.anchor.ip(), p.ip(), port) })
+		do("meet "+p.pod.Name, func() error { return r.agentFor(c).ClusterMeet(ctx, v.anchor.ip(), p.ip(), port) })
 	}
 
 	// 3. Hand out the slots, once: when no node owns any, every pod is up,
@@ -322,7 +322,7 @@ func (r *KividbClusterReconciler) reconcileClusterTopology(ctx context.Context, 
 				}
 				rg := ranges[p.shard]
 				do(fmt.Sprintf("slots %d-%d to %s", rg[0], rg[1], p.pod.Name), func() error {
-					return r.Agent.ClusterAddSlots(ctx, p.ip(), [][2]int{rg})
+					return r.agentFor(c).ClusterAddSlots(ctx, p.ip(), [][2]int{rg})
 				})
 			}
 			r.event(c, corev1.EventTypeNormal, "ClusterForming", "assigned the %d slots across %d shards", agentapi.TotalSlots, shardCount(c))
@@ -340,7 +340,7 @@ func (r *KividbClusterReconciler) reconcileClusterTopology(ctx context.Context, 
 			continue
 		}
 		if seen, known := p.status.Node(master.status.MyID); known && (seen.IP != master.ip() || seen.Has("noaddr")) {
-			do("meet "+master.pod.Name+" from "+p.pod.Name, func() error { return r.Agent.ClusterMeet(ctx, p.ip(), master.ip(), port) })
+			do("meet "+master.pod.Name+" from "+p.pod.Name, func() error { return r.agentFor(c).ClusterMeet(ctx, p.ip(), master.ip(), port) })
 		}
 	}
 
@@ -368,7 +368,7 @@ func (r *KividbClusterReconciler) reconcileClusterTopology(ctx context.Context, 
 		if _, knows := p.status.Node(masterID); !knows {
 			continue // not introduced yet: step 2 sees to it first
 		}
-		do("replicate "+p.pod.Name, func() error { return r.Agent.ClusterReplicate(ctx, p.ip(), masterID) })
+		do("replicate "+p.pod.Name, func() error { return r.agentFor(c).ClusterReplicate(ctx, p.ip(), masterID) })
 	}
 
 	// 5. A pod that came back with a new node ID (its volume was lost)
@@ -432,7 +432,7 @@ func (r *KividbClusterReconciler) reconcileClusterTopology(ctx context.Context, 
 				continue
 			}
 			known = true
-			do("forget "+id+" on "+q.pod.Name, func() error { return r.Agent.ClusterForget(ctx, q.ip(), id) })
+			do("forget "+id+" on "+q.pod.Name, func() error { return r.agentFor(c).ClusterForget(ctx, q.ip(), id) })
 		}
 		if known {
 			still = append(still, id)

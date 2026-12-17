@@ -31,7 +31,7 @@ All fields below are under `spec:` unless stated otherwise.
 |---|---|---|---|
 | `shards` | int32 | unset | Makes the cluster **sharded**: that many shards in kividb's cluster mode. See [Sharded clusters](#sharded-clusters-shards). Set or left unset only when the cluster is created. |
 | `replicas` | int32 | `2` | Replica pods **in addition to** each master: beside the single master (total pods = `replicas + 1`), or in each shard (total = `shards × (replicas + 1)`). |
-| `image` | string | `docker.io/kividb/kividb:v1.2.1` | Explicit kividb container image, e.g. `docker.io/kividb/kividb:v1.2.1` or `docker.io/kividb/kividb:v1.2.1-tls` (the same tags are on `ghcr.io/kividbio/kividb`). Used verbatim — see [Image and variant](#image-and-variant) for why the operator never constructs or modifies this value itself. |
+| `image` | string | `docker.io/kividb/kividb:v1.3.0` | Explicit kividb container image, e.g. `docker.io/kividb/kividb:v1.3.0` or `docker.io/kividb/kividb:v1.3.0-tls` (the same tags are on `ghcr.io/kividbio/kividb`). Used verbatim — see [Image and variant](#image-and-variant) for why the operator never constructs or modifies this value itself. |
 | `variant` | string | `standard` | One of `standard`, `tls`, `lua`, `full`. See [Image and variant](#image-and-variant) — informational only, does not affect which image gets pulled. |
 | `imagePullPolicy` | string | `IfNotPresent` | `Always`, `IfNotPresent`, or `Never`. |
 | `imagePullSecrets` | `[]LocalObjectReference` | — | Standard Kubernetes image pull secrets. |
@@ -45,12 +45,12 @@ All fields below are under `spec:` unless stated otherwise.
 `image` is the **only** field that determines which container actually
 runs — the operator uses it verbatim and never constructs, guesses, or
 modifies it. Leave it unset to use the release default
-(`docker.io/kividb/kividb:v1.2.1` for operator 0.7.1); set it explicitly
+(`docker.io/kividb/kividb:v1.3.0` for operator 0.7.2); set it explicitly
 to pin a different tag or variant:
 
 ```yaml
 spec:
-  image: docker.io/kividb/kividb:v1.2.1-tls
+  image: docker.io/kividb/kividb:v1.3.0-tls
 ```
 
 To move to a later version, just change this value — same as any other
@@ -100,7 +100,7 @@ a referenced [`KividbConfig`](#kividbconfig)'s `spec.tls`). It does
 **not** change which image tag gets pulled — there is no "tls variant
 tag" the operator appends or looks for. If you want a TLS-capable build,
 you set `image` to one yourself (e.g.
-`docker.io/kividb/kividb:v1.2.1-tls`) *and* set `variant: tls` to match;
+`docker.io/kividb/kividb:v1.3.0-tls`) *and* set `variant: tls` to match;
 the two aren't cross-validated by the API server, since only you know
 what a given `image` value actually contains.
 
@@ -388,6 +388,188 @@ cluster's `KividbConfig` enables TLS, the TLS port (named `tls`). Only the
 headless Service also carries the agent port (8081): the agent's API,
 which needs the agent token, is never on a Service that clients or the
 outside reach.
+
+### The agent token
+
+Each cluster's agents take their own token, derived from the operator's
+secret and the cluster's identity (its namespace, name and UID); the
+operator's secret stays in its namespace. The token is in the cluster's
+auth Secret, `<cluster>-auth`, key `agent-token`: whoever can read
+Secrets in a cluster's namespace can drive that cluster's agents, and no
+other cluster's. A cluster deleted and made again under the same name gets
+a new token. A sharded cluster's shards share their cluster's token.
+
+The operator's secret is the `token-key` of the Secret named by
+`--agent-token-secret` (with the chart, `<release>-agent-token` in the
+release namespace). The operator creates it at its first start. The GUI
+mounts the same Secret and derives each cluster's token as the operator
+does.
+
+**Upgrading from 0.7.0 or 0.7.1.** Clusters created by 0.7.0 or 0.7.1
+hold a token from the operator's `agent-token` value until their first
+reconcile by this version. On its first start the operator gives its
+Secret a new, random `token-key` (not one made from `agent-token`, which
+is in those clusters' namespaces), and on each cluster's next reconcile
+writes that cluster's own token into its auth Secret, keeping the one it
+held as `agent-token-previous`. What admins see:
+
+- upgrading rolls every pod of every cluster once, in the normal ordered
+  rollout, as a password change does (the token is part of the auth
+  generation; the new agent image rolls them anyway);
+- for about a minute, until the kubelet updates the mounted Secret, the
+  running agents still require the earlier token: the operator and the
+  backup Job send it only after a 401 to the cluster's own token, and the
+  GUI only while the cluster's `AgentTokenCurrent` reason is `Rolling`
+  (see [GUI.md](GUI.md#agent-tokens));
+- `AgentTokenCurrent` is `False`, reason `Rolling`, naming the pods still
+  on the earlier token, then `True`, reason `OwnToken`, with an
+  `AgentTokenRolled` Event, once every running agent takes the cluster's
+  own token. The operator then removes `agent-token-previous`. It stops
+  sending the previous token 30 minutes after the change in any case
+  (Event `AgentTokenFallbackEnded`, condition reason
+  `AgentsRefuseToken` or `AgentsUnreachable`): an agent that restarts
+  reads the current token from its mount. The 30 minutes run from the
+  time in the auth Secret's `kividb.io/agent-token-changed-at`
+  annotation; a time later than now counts as now, and the operator
+  writes now in its place.
+
+To verify, list every cluster's `AgentTokenCurrent` reason:
+
+```sh
+kubectl get kividbcluster -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,AGENT_TOKEN:.status.conditions[?(@.type=="AgentTokenCurrent")].reason'
+```
+
+- `OwnToken`: every agent of the cluster takes its own token.
+- `Rolling`, `AgentsRefuseToken`, `AgentsUnreachable`: the cluster has its
+  own token, and the condition's message names the pods that do not take
+  it yet (or do not answer). Such a pod takes it once it restarts.
+- Empty (`<none>`): the cluster has no `AgentTokenCurrent` condition. It
+  has **not received its own token yet**: its auth Secret still holds the
+  token it was given by 0.7.0 or 0.7.1. That happens when this operator
+  does not reconcile it: its namespace is not among the watched ones
+  (`watchNamespace` with the chart, `WATCH_NAMESPACE`), or its reconcile
+  fails before the auth Secret is written (see its other conditions and
+  Events, and the operator's log). Make the operator watch the namespace,
+  or fix what its reconcile reports; the cluster then moves to its own
+  token as above, and any pod that still refuses it afterwards takes it
+  once rolled (`kubectl rollout restart statefulset <cluster>`, or delete
+  the pod). A cluster the operator no longer manages keeps the earlier
+  token for as long as it runs.
+
+Once every cluster shows `OwnToken`, remove `agent-token` from the
+operator's Secret; nothing uses it any more:
+
+```sh
+kubectl -n <operator namespace> patch secret <release>-agent-token \
+  --type=json -p '[{"op":"remove","path":"/data/agent-token"}]'
+```
+
+**Downgrading** to 0.7.1 (`helm upgrade` with `--reset-values`, or the
+0.7.1 chart's own values). 0.7.1 reads the agent token from the
+`agent-token` of the operator's Secret and does not start without it
+(`has no "agent-token"`). That key is absent on every install made with
+this version (the operator creates its Secret with `token-key` only) and
+on every upgraded install after `agent-token` was removed as above.
+Check, and when it prints nothing, put a random one back before
+downgrading:
+
+```sh
+kubectl -n <operator namespace> get secret <release>-agent-token \
+  -o jsonpath='{.data.agent-token}'
+kubectl -n <operator namespace> patch secret <release>-agent-token \
+  --type=merge -p "{\"stringData\":{\"agent-token\":\"$(openssl rand -hex 32)\"}}"
+```
+
+0.7.1 then writes that value into every cluster's auth Secret as its
+agent token, and the pods roll for the older agent image. 0.7.1 has no
+fallback: until the kubelet updates a running agent's mount, about a
+minute, that agent answers the operator with a 401, and the operator
+cannot fail that cluster over meanwhile. Upgrading again moves every
+cluster to its own token as above.
+
+**Changing the operator's secret.** Rotating `token-key` rolls every
+cluster's token:
+
+```sh
+kubectl -n <operator namespace> patch secret <release>-agent-token \
+  --type=json -p '[{"op":"remove","path":"/data/token-key"}]'
+kubectl -n <operator namespace> rollout restart deployment <release>-manager
+```
+
+The operator reads the key at startup and makes a new one when there is
+none (or set your own 64-character hex `token-key` instead of removing
+it). Each cluster then moves to its new token as on an upgrade: its pods
+roll once, and `AgentTokenCurrent` follows it. The GUI reads the key from
+its mount again within about two minutes; until then, and until a
+cluster's agents have the new token, some of its calls may fail with a
+401 and succeed on a retry.
+
+No token is logged, put in an Event or a status, or written into a pod or
+Job spec: the agents and the backup Job take theirs with `secretKeyRef`s
+to the auth Secret.
+
+### Agent NetworkPolicy (opt-in)
+
+As defence in depth the operator can give each cluster a NetworkPolicy,
+`<cluster>-agent`, that lets only the operator's pods, the GUI's and the
+cluster's own backup Jobs reach the agent port (8081) of its pods. Off by
+default. With the chart:
+
+```yaml
+agentNetworkPolicy:
+  enabled: true
+  # Prometheus, if a ServiceMonitor scrapes the agents' /metrics:
+  extraPeers:
+    - namespace: monitoring
+      podLabels:
+        app.kubernetes.io/name: prometheus
+```
+
+Without the chart, `kubectl apply -k config/agent-network-policy` (a
+`config/default` overlay). Either way the operator runs with
+`--agent-network-policy --agent-network-policy-peers=<namespace>/<label>=<value>[,...][;...]`
+and its role gains `get`, `watch`, `create` and `update` on
+`networking.k8s.io` `networkpolicies`. The operator watches the policies
+it made, so an edit or a delete by hand is put back.
+
+Turned off (the option removed, the operator restarted), the operator
+removes, once at startup, the policies it made while it was on: those
+labelled `app.kubernetes.io/managed-by: kividb-operator`, controlled by a
+KividbCluster and named `<cluster>-agent`. It never touches any other
+NetworkPolicy. For this its role keeps `list` and `delete` on
+`networkpolicies` with the option off; without them it logs the error,
+and the policies stay until you delete them.
+
+The policy selects every pod of the cluster (every shard's) and allows:
+
+- the agent port from the peers (the operator's and the GUI's pods,
+  `extraPeers`) and from the cluster's backup Job pods;
+- everything from the cluster's own pods (replication, the cluster bus);
+- the client ports from anywhere: the engine's port, the TLS port, and
+  the exporter's (9121) with `spec.monitoring.enabled`.
+
+Before turning it on:
+
+- **Not with hostNetwork.** An operator, GUI or Prometheus pod that runs
+  with `hostNetwork: true` connects from its node's address, which no pod
+  selector matches: the policy drops its calls to the agents. Do not turn
+  the option on with a hostNetwork operator: it could no longer reach the
+  agents, and failover would stop.
+- **A CNI that enforces NetworkPolicy.** With one that does not (some
+  default CNIs, such as flannel on its own), the policy is accepted and
+  protects nothing; only the per-cluster token does.
+- **Metrics scrapers.** Whatever scrapes the agents' `/metrics` on port
+  8081 (Prometheus with `spec.monitoring.serviceMonitor`) must be added as
+  a peer (`extraPeers`, or `--agent-network-policy-peers`), or its scrapes
+  are dropped. The exporter's port 9121 stays open to all.
+
+Mind that
+NetworkPolicies add up: once a policy selects a pod, the pod takes only
+what some policy allows, and this one allows the client ports from
+everywhere. If your own policies already restrict who reaches the
+cluster's pods, leave this off and allow the agent port to the operator's
+and GUI's pods in yours. The kubelet's probes and preStop hook reach the
+agent from the node, which most CNIs let through regardless.
 
 ### `monitoring`
 
@@ -1081,6 +1263,9 @@ status:
       message: "appendonly yes, appendfsync everysec: ..."
 ```
 
+`AgentTokenCurrent` says whether every agent of the cluster takes the
+cluster's own token (see [The agent token](#the-agent-token)).
+
 Other conditions come and go with what they report: `RolloutProgressing`,
 `ShardSwitchover`, `ExternallyAccessible`, `Bootstrapped` (a cluster with
 `bootstrapFromSnapshot`, see
@@ -1303,7 +1488,7 @@ uninstalling the operator while configs still hold the finalizer.
 > **On kividb before v1.0.5 the `default` user's password does not keep
 > unauthenticated clients out.** A client that never sends `AUTH` is
 > treated as `default` (see [KIVIDB_ENGINE_ISSUES.md](KIVIDB_ENGINE_ISSUES.md),
-> issue 1). v1.0.5 and later enforce it, including v1.2.1, the default image of this release. If you
+> issue 1). v1.0.5 and later enforce it, including v1.3.0, the default image of this release. If you
 > pin an older engine with `spec.image`, limit who can reach the cluster's
 > Services with a NetworkPolicy.
 

@@ -120,7 +120,7 @@ func (a *engineDirAsks) wait() { a.running.Wait() }
 // asked in the background. One that could not say is asked again after
 // engineDirRetry, its last answer standing meanwhile, so that what the
 // hold says does not change with every ask.
-func (r *KividbClusterReconciler) engineDir(ctx context.Context, pod *corev1.Pod) (dir, why string) {
+func (r *KividbClusterReconciler) engineDir(ctx context.Context, c *kividbv1alpha1.KividbCluster, pod *corev1.Pod) (dir, why string) {
 	if pod.Status.PodIP == "" {
 		return "", whyNoIP
 	}
@@ -153,7 +153,7 @@ func (r *KividbClusterReconciler) engineDir(ctx context.Context, pod *corev1.Pod
 	a.running.Add(1)
 	go func() {
 		defer a.running.Done()
-		d, why := r.askEngineDir(log, ip, name)
+		d, why := r.askEngineDir(c, log, ip, name)
 		a.mu.Lock()
 		a.answers[key] = engineDirAnswer{dir: d, why: why, known: true, at: time.Now()}
 		a.mu.Unlock()
@@ -177,12 +177,12 @@ func engineRestarts(pod *corev1.Pod) int32 {
 
 // askEngineDir asks the engine at ip, through its agent, where it keeps
 // its files (CONFIG GET dir), or says why it could not tell.
-func (r *KividbClusterReconciler) askEngineDir(log interface {
+func (r *KividbClusterReconciler) askEngineDir(c *kividbv1alpha1.KividbCluster, log interface {
 	Info(string, ...any)
 }, ip, pod string) (dir, why string) {
 	ctx, cancel := context.WithTimeout(context.Background(), engineDirAskTimeout)
 	defer cancel()
-	reply, err := r.Agent.Exec(ctx, ip, "CONFIG", "GET", "dir")
+	reply, err := r.agentFor(c).Exec(ctx, ip, "CONFIG", "GET", "dir")
 	if err != nil {
 		log.Info("could not ask an engine where it keeps its files", "pod", pod, "error", err.Error())
 		if strings.Contains(err.Error(), "NOPERM") {
@@ -210,14 +210,14 @@ func (r *KividbClusterReconciler) askEngineDir(log interface {
 // a move is held. Otherwise (a pod from before that record, as one made by
 // operator 0.7.1, whose engine may run in a `dir` made by hand), its
 // engine is asked.
-func (r *KividbClusterReconciler) podEngineDir(ctx context.Context, pod *corev1.Pod, record string, hasRecord bool) (dir, why string) {
+func (r *KividbClusterReconciler) podEngineDir(ctx context.Context, c *kividbv1alpha1.KividbCluster, pod *corev1.Pod, record string, hasRecord bool) (dir, why string) {
 	if d, ok := specDataDir(&pod.Spec); ok {
 		return d, ""
 	}
 	if hasRecord && record == DataDir {
 		return DataDir, ""
 	}
-	return r.engineDir(ctx, pod)
+	return r.engineDir(ctx, c, pod)
 }
 
 // dataDirMoved says whether pod's replacement, made from sts's template,
@@ -228,7 +228,7 @@ func (r *KividbClusterReconciler) podEngineDir(ctx context.Context, pod *corev1.
 // both have the engine read `dir` from the same config file: the
 // replacement starts where the pod's engine would, restarting in its pod,
 // and nothing is asked.
-func (r *KividbClusterReconciler) dataDirMoved(ctx context.Context, pod *corev1.Pod, sts *appsv1.StatefulSet) (dataDirMove, bool) {
+func (r *KividbClusterReconciler) dataDirMoved(ctx context.Context, c *kividbv1alpha1.KividbCluster, pod *corev1.Pod, sts *appsv1.StatefulSet) (dataDirMove, bool) {
 	to, toSays := specDataDir(&sts.Spec.Template.Spec)
 	if _, podSays := specDataDir(&pod.Spec); !podSays && !toSays {
 		return dataDirMove{Pod: pod.Name, From: DataDir, To: DataDir, Ready: isPodReady(pod)}, false
@@ -237,7 +237,7 @@ func (r *KividbClusterReconciler) dataDirMoved(ctx context.Context, pod *corev1.
 		to = DataDir
 	}
 	record, hasRecord := sts.Annotations[DataDirAnnotation]
-	from, why := r.podEngineDir(ctx, pod, record, hasRecord)
+	from, why := r.podEngineDir(ctx, c, pod, record, hasRecord)
 	m := dataDirMove{Pod: pod.Name, From: from, To: to, Why: why, Ready: isPodReady(pod)}
 	return m, why != "" || from != to
 }
@@ -387,7 +387,7 @@ func (r *KividbClusterReconciler) planDataDir(ctx context.Context, c *kividbv1al
 		for i := range st.pods {
 			p := &st.pods[i]
 			seen[p.Name] = true
-			from, why := r.podEngineDir(ctx, p, st.record, st.hasRecord)
+			from, why := r.podEngineDir(ctx, c, p, st.record, st.hasRecord)
 			if why != "" || from != want {
 				plan.moves = append(plan.moves, dataDirMove{Pod: p.Name, From: from, To: want, Why: why, Ready: isPodReady(p)})
 			}

@@ -485,6 +485,7 @@ func (r *KividbClusterReconciler) reconcileSharded(ctx context.Context, c *kivid
 	}
 	if held == nil {
 		r.reconcileAclReload(ctx, c, pods.Items, aclContent, generations)
+		r.reconcileAgentToken(ctx, c, pods.Items)
 	}
 
 	exposed, err := r.exposures(ctx, c)

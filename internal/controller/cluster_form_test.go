@@ -26,6 +26,8 @@ type fakeEngine struct {
 	mu    sync.Mutex
 	nodes map[string]*fakeNode // by node ID
 	byIP  map[string]string    // pod IP -> node ID
+	// token is the only agent token the nodes take (the cluster's own).
+	token string
 	calls []string
 
 	tasks      map[string]string // migration task ID -> state
@@ -149,7 +151,7 @@ func (e *fakeEngine) RoundTrip(req *http.Request) (*http.Response, error) {
 	if n.agentDown {
 		return nil, fmt.Errorf("agent %s does not answer", ip)
 	}
-	if !agentapi.TokenMatches(req, "tok") {
+	if !agentapi.TokenMatches(req, e.token) {
 		return reply(http.StatusUnauthorized, nil), nil
 	}
 	var body struct {
@@ -392,6 +394,7 @@ func newFormingHarness(t *testing.T, shards, replicas int32) *formingHarness {
 	}
 	r := shardedReconciler(t, objs...)
 	r.Agent.http.Transport = engine
+	engine.token = r.Agent.ClusterToken(c)
 	return &formingHarness{t: t, c: c, r: r, engine: engine}
 }
 

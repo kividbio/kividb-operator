@@ -6,6 +6,69 @@ and versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The operator no longer removes labels and annotations others put on
+  its Services** (#124). Each reconcile replaced every Service's labels
+  (and, on a replicated cluster, its annotations) with the operator's, so
+  a hand-added annotation (external-dns, a load-balancer setting) was
+  gone on the next pass, and a controller that writes its own (MetalLB, a
+  Kyverno mutate policy) kept rewriting the Service with the operator.
+  Now the operator's labels and the keys in
+  `spec.services.master|replicas.annotations` are set and win, and every
+  other key is left as it is. A key removed from the spec is still
+  removed from the Service: the operator lists the keys it set in
+  `kividb.io/service-annotations`. On upgrade only Service metadata
+  changes; no pod rolls.
+
+## [0.7.2] - 2026-12-16
+
+Upgrade for the per-cluster agent token: each cluster's agents take their
+own token (GHSA-64qm-4rvx-2r8p), so a token read in one cluster's
+namespace reaches that cluster's agents only. The first entry below has
+the details. Upgrading rolls every pod of every cluster once, in the
+normal ordered rollout: a cluster that sets no `spec.image` or
+`spec.agentImage` also moves to engine 1.3.0 and agent 0.7.2 in that
+rollout, and a master with no replica restarts in place. **Apply the new
+CRDs before `helm upgrade`:** Helm does not upgrade them (see below).
+
+The default engine is KiviDB **1.3.0**, for new clusters and for clusters
+that set no `spec.image`. Read the engine's
+[upgrade notes](https://github.com/kividbio/kividb/blob/v1.3.0/docs/releases/v1.3.0.md)
+first, and update the operator to 0.7.2 before moving a cluster's masters
+to engine 1.3.0.
+
+**Each cluster's agents take their own token** (GHSA-64qm-4rvx-2r8p).
+Until now one agent token was copied into every cluster's auth Secret, so
+whoever could read Secrets or pod environments in one cluster's namespace
+could run any command on every other cluster through its agents. Each
+cluster's agents now take their own token, derived from the operator's
+secret and the cluster's identity (namespace, name, UID); the operator's
+secret stays in its namespace. On upgrade the operator gives its Secret a
+new key (`token-key`), each cluster's pods roll once, and for about a
+minute, until the kubelet updates the mounted auth Secret, the operator,
+the GUI and the backup Jobs reach agents still on the old token with it,
+after a 401 only. The new `AgentTokenCurrent` condition is `True` once a
+cluster's agents all take their own token; then remove the old
+`agent-token` from the operator's Secret. In the watch-namespace install
+the operator's Role on its own Secret gains `update`. See
+[CONFIGURATION.md](docs/CONFIGURATION.md#the-agent-token) for the upgrade,
+how to check it, a downgrade, and changing the operator's secret.
+Upgrading rolls every pod of every cluster once, in the normal ordered
+rollout (as a password change does).
+Reported by Parikalp Bhardwaj.
+
+**Agent NetworkPolicy, opt-in:** `agentNetworkPolicy.enabled` (chart) or
+`config/agent-network-policy` (kustomize) gives each cluster a
+NetworkPolicy that lets only the operator, the GUI and the cluster's own
+backup Jobs reach its agent port. Off by default. On, the operator's role
+gains `get`/`watch`/`create`/`update` on `networkpolicies` and hand edits
+of the policies are put back; turned off again, the operator removes the
+policies it made, once at startup, with the `list`/`delete` its role
+always has on `networkpolicies`. Not for an operator, GUI or Prometheus on
+hostNetwork. See
+[CONFIGURATION.md](docs/CONFIGURATION.md#agent-networkpolicy-opt-in).
+
 **Apply the new CRDs before `helm upgrade`:** Helm does not upgrade them.
 The `kividbclusters` CRD spec gains `failover.restartWaitSeconds`,
 `topologySpreadConstraints` and `priorityClassName`.
@@ -83,6 +146,7 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
   the StatefulSet with `--cascade=orphan`). A smaller size is refused as an
   invalid spec, since a volume cannot shrink: `Ready` says why and no other
   change is applied until it is set back. Failover keeps running.
+  (#127, by [magic-peach](https://github.com/magic-peach))
 
 - **`topologySpreadConstraints` and `priorityClassName` on `KividbCluster`.**
   Both pass through to the database pods, as `affinity` and `tolerations`
@@ -90,9 +154,11 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
   being preempted. `priorityClassName` also reaches the backup CronJob's
   pods and the restore Job's, as `tolerations` and `nodeSelector` do.
   Spread constraints add to the default anti-affinity.
+  (#126, by [magic-peach](https://github.com/magic-peach))
 - **`status.usedBy` on `KividbConfig`, `KividbAclConfig`, and `KividbSnapshotConfig`.**
   Tracks which `KividbCluster`s in the namespace reference each shared config object,
   displayed in `kubectl get -o wide` via a printer column.
+  (#96, by [JituRewar](https://github.com/JituRewar))
 - **Delete guard on `KividbConfig`, `KividbAclConfig`, and `KividbSnapshotConfig`.**
   A config that clusters reference holds the `kividb.io/in-use` finalizer.
   Deleting it leaves it Terminating, with the condition `DeletionBlocked`
@@ -106,21 +172,14 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
   configs still hold the finalizer, clear it by hand (docs/INSTALL.md,
   "Uninstalling"). The operator's role gains `update`/`patch` on the
   configs and `update` on their `finalizers`.
+  (#125, by [magic-peach](https://github.com/magic-peach); the bootstrap hold, #130, by [krishhna24](https://github.com/krishhna24))
 
 ### Fixed
 
-- **The operator no longer removes labels and annotations others put on
-  its Services** (#124). Each reconcile replaced every Service's labels
-  (and, on a replicated cluster, its annotations) with the operator's, so
-  a hand-added annotation (external-dns, a load-balancer setting) was
-  gone on the next pass, and a controller that writes its own (MetalLB, a
-  Kyverno mutate policy) kept rewriting the Service with the operator.
-  Now the operator's labels and the keys in
-  `spec.services.master|replicas.annotations` are set and win, and every
-  other key is left as it is. A key removed from the spec is still
-  removed from the Service: the operator lists the keys it set in
-  `kividb.io/service-annotations`. On upgrade only Service metadata
-  changes; no pod rolls.
+- **Sharded rollout: an outdated pod whose shard StatefulSet is gone is
+  skipped by the data-dir check.** Such a pod, seen while a cluster goes
+  from 4 shards to 3, has no replacement made from a template, so there is
+  no data-dir move to ask about.
 - **The StatefulSet's selector labels win over `spec.podLabels`** (#122).
   A `podLabels` key that sets `app.kubernetes.io/name`,
   `app.kubernetes.io/instance`, `kividb.io/cluster` or, on a sharded
@@ -135,12 +194,14 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
   whose StatefulSet updates were refused over a selector key. One with
   `kividb.io/role` in `podLabels` rolls once, through the operator's
   usual rollout: one pod at a time, replicas before the master.
+  (#123, by [krishhna24](https://github.com/krishhna24))
 - **The GUI's Take snapshot runs the backup CronJob on every cluster**
   (#120). On a replicated cluster it now starts a Job from the backup
   CronJob, as it already did for a sharded one, so the run is recorded as
   a `KividbSnapshot`, backs up the pod the `KividbSnapshotConfig`'s
   `source` names, waits its `timeoutSeconds`, and counts towards
   `retention` like a scheduled run.
+  (#121, by [krishhna24](https://github.com/krishhna24))
 - **A `KividbConfig` `dir` under `/data` was missed by backups and
   restores, and a new cluster with one did not start** (#112). The engine
   keeps its snapshot and append-only file in `dir`, but a backup packed
@@ -192,6 +253,7 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
   running with one gets the condition on upgrade and is left as it is;
   fixing `dir` moves its files, so follow the way out for a `dir` off the
   volume in TROUBLESHOOTING.md.
+  (#116, by [lofoneh](https://github.com/lofoneh))
 - **An `INFO keyspace` reply the agent could not read counted as 0 keys.**
   The agent reported a known count of 0 for any reply it found no database
   line in, the empty reply an engine gives for a section it does not have
@@ -199,6 +261,7 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
   from replicas that hold nothing, for one). The count is now known only
   when a `dbN` line is read, or the section's header stands alone; anything
   else leaves it unknown, which the operator treats as holding keys.
+  (#114, by [lofoneh](https://github.com/lofoneh))
 - **A `KividbConfig` `dir` off the pod's volume was passed to the
   engine** (#109), which then kept its snapshot and append-only file on
   the container's own filesystem: every restart lost the data, the
@@ -211,6 +274,7 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
   way out. A directive name that is not one plain word, or a value with a
   line break, is refused the same way: the engine would read another
   directive than the one checked.
+  (#111, by [lofoneh](https://github.com/lofoneh))
 - **A missing TLS or S3 credentials Secret, or a key it lacks, left the
   pods stuck instead of holding back** (#106). The pods take these two
   Secrets straight from the API server, and nothing checked them. A pod
@@ -224,6 +288,7 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
   pods; a Secret deleted or emptied later is reported the same way. The
   restore Job of `bootstrapFromSnapshot`, which read the same Secret and
   waited for good, is not made until its credentials are there.
+  (#107, by [krishhna24](https://github.com/krishhna24))
 - **`caKey` was documented to default to `ca.crt`** (#106). It has no
   default: a CA is mounted, and client certificates verified, only when
   `caKey` is set, and a `caKey` naming a key the Secret lacks is an error
@@ -245,6 +310,7 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
   `RestartingInPlace` Warning comes first. A master that reports no keys
   is not held, having nothing to lose, with a grace period of 10 s or
   more: it gets the same Warning (#108).
+  (#103 and #110, by [lofoneh](https://github.com/lofoneh))
 - **`KividbSnapshot` records could name a config their backup did not go
   to, keep a retried backup's old error, or stay `InProgress` for good**
   (#104).
@@ -260,6 +326,7 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
   - A record whose Job was deleted before it finished, by hand or with
     the CronJob when `snapshotConfigRef` was removed, stayed
     `InProgress`. It is now marked `Failed`.
+  (#105, by [krishhna24](https://github.com/krishhna24))
 - **Two releases of the chart could not share a cluster** (#97): both
   claimed the ClusterRole `kividb-operator-manager-role`, so the second
   failed to install. The manager's role is now named after the release
@@ -267,6 +334,7 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
   `kividb-operator-manager-role` for a release named `kividb-operator`),
   and its binding after the role, so that `helm upgrade` replaces the
   binding instead of failing on its `roleRef`, which cannot change.
+  (#102, by [lofoneh](https://github.com/lofoneh))
 - **A restarted node of a sharded cluster showed as `?` in `CLUSTER
   SLOTS`** (#57), on itself and on its peers, for about six seconds: it
   started with no hostname, and the agent set one only later. A client
@@ -274,6 +342,7 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
   starts with `--cluster-announce-hostname`, its pod's DNS name, which
   every engine with `--cluster-announce-ip` (1.1.0 on) takes. The agent
   still sets the address of a Service a pod is exposed through.
+  (#70, by [lofoneh](https://github.com/lofoneh))
 - **A failover could promote a replica that held less than another, and
   did not wait for a force-deleted master coming back on its volume
   (#78).** In an AKS run, a force-deleted master lost 176 acknowledged
@@ -314,6 +383,7 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
     `ContainerCreating` (Multi-Attach), never unschedulable.
     `FailoverWait` events say when a wait starts and how it ended, and the
     Ready condition's reason is `WaitingForMaster` meanwhile.
+  (#83, by [lofoneh](https://github.com/lofoneh))
 - **A failover from a master that is gone could promote a replica that
   was not in sync with it** (#75), and resync the master from it when it
   came back. On kind, the one replica of a `replicas: 1` cluster was
@@ -344,12 +414,14 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
   operator removes it, and `allow-unread-failover` with it, once a
   failover has gone through, and also if the master comes back first.
   Replicated clusters only.
+  (#94, by [lofoneh](https://github.com/lofoneh))
 - **`kubectl apply -k config/default` warned that `commonLabels` is
   deprecated** (#69). `config/default` sets the same two labels with
   `labels` instead, on each object's own labels only: the manager
   Deployment's pod template carries them in `config/manager`, and since
   #86 its selector does too. The rendered manifests are byte-for-byte
   identical, so nothing changes for an existing `config/default` install.
+  (#92, by [brightcat1](https://github.com/brightcat1))
 - **Status updates of a replicated cluster conflicted at steady state**
   (#52), each a `Reconciler error` with a growing backoff: 134 in a few
   hours on AKS. A pass that starts within milliseconds of the last one's
@@ -361,6 +433,7 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
   status a newer pass has since replaced leaves it alone and looks again
   in 5 s (2 s while a failover holds the old master's writes), logged at
   debug level only.
+  (#71, by [lofoneh](https://github.com/lofoneh))
 - **A refused bootstrap left the cluster's phase empty** (#51), and its
   `Bootstrapped` condition said `RestoreFailed` though no restore ran. A
   pass the bootstrap holds never reached the code that sets the phase, so
@@ -369,19 +442,23 @@ keeps `kividb-operator-manager-role`; only its binding is renamed.
   `Error` once it has failed or was refused, with the reason `Refused` on
   the condition for a refusal. A restore started after the spec is fixed
   no longer keeps the refusal in `status.bootstrap.error`.
+  (#66, by [lofoneh](https://github.com/lofoneh))
 - **`make deploy` ignored `IMG`** (#63). It set the image `manager`, which
   no image in `config/manager` is named, and without `kustomize` on the
   PATH it set none: the manager ran `docker.io/kividb/kividb-operator:0.7.0`
   whatever `IMG` said. It now sets the image `manager.yaml` names, with the
   kustomize `make kustomize` installs into `bin/`.
+  (#65, by [lofoneh](https://github.com/lofoneh))
 - **`kubectl apply -k config/default` failed on a cluster without the
   `kividb-operator-system` namespace**, and so did `make deploy`: nothing
   created it. `make deploy` now creates it, and `docs/INSTALL.md` says to.
+  (#65, by [lofoneh](https://github.com/lofoneh))
 - **The GUI from `config/gui` could only run in `kividb-operator-system`**
   (#63). It mounts the agent token Secret from the operator's namespace,
   so with the operator anywhere else it had no token. `config/gui` is now
   a kustomization: `kubectl apply -k config/gui`, with its namespace set
   there or in an overlay. `kubectl apply -f config/gui/` works as before.
+  (#65, by [lofoneh](https://github.com/lofoneh))
 
 ## [0.7.1] - 2026-11-12
 
@@ -1638,7 +1715,8 @@ was lost in any of them.
 - Helm chart (`charts/kividb-operator`) and kustomize bases
   (`config/`) for installation.
 
-[Unreleased]: https://github.com/kividbio/kividb-operator/compare/v0.7.1...master
+[Unreleased]: https://github.com/kividbio/kividb-operator/compare/v0.7.2...master
+[0.7.2]: https://github.com/kividbio/kividb-operator/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/kividbio/kividb-operator/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/kividbio/kividb-operator/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/kividbio/kividb-operator/compare/v0.6.0...v0.6.1

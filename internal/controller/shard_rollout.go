@@ -184,7 +184,7 @@ func (r *KividbClusterReconciler) reconcileShardStepDown(ctx context.Context, c 
 			log.V(1).Info("step-down requested, but no replica of the shard is in sync yet", "pod", p.pod.Name)
 			continue
 		}
-		if err := r.Agent.ClusterFailover(ctx, best.ip()); err != nil {
+		if err := r.agentFor(c).ClusterFailover(ctx, best.ip()); err != nil {
 			log.Error(err, "asking for CLUSTER FAILOVER", "pod", best.pod.Name)
 			continue
 		}
@@ -330,7 +330,13 @@ func (r *KividbClusterReconciler) reconcileShardedRollout(ctx context.Context, c
 	// does not cover it.
 	var moves []dataDirMove
 	for _, p := range outdated {
-		if m, ok := r.dataDirMoved(ctx, p.pod, stss[p.shard]); ok {
+		// A pod of a shard that is going away has no StatefulSet here, and no
+		// replacement made from a template: there is no move to ask about.
+		sts := stss[p.shard]
+		if sts == nil {
+			continue
+		}
+		if m, ok := r.dataDirMoved(ctx, c, p.pod, sts); ok {
 			moves = append(moves, m)
 		}
 	}
