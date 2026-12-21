@@ -730,24 +730,8 @@ func (r *KividbClusterReconciler) reconcileServices(ctx context.Context, c *kivi
 		desiredHeadlessService, desiredMasterService, desiredReplicaService,
 	}
 	for _, build := range builders {
-		desired := build(c, kdbConfig)
-		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: c.Namespace}}
-		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
-			svc.Labels = desired.Labels
-			svc.Annotations = desired.Annotations
-			svc.Spec.Type = desired.Spec.Type
-			svc.Spec.Selector = desired.Spec.Selector
-			svc.Spec.Ports = desired.Spec.Ports
-			svc.Spec.PublishNotReadyAddresses = desired.Spec.PublishNotReadyAddresses
-			if desired.Spec.ClusterIP == corev1.ClusterIPNone {
-				svc.Spec.ClusterIP = corev1.ClusterIPNone
-			}
-			svc.Spec.LoadBalancerIP = desired.Spec.LoadBalancerIP //nolint:staticcheck
-			svc.Spec.LoadBalancerSourceRanges = desired.Spec.LoadBalancerSourceRanges
-			return controllerutil.SetControllerReference(c, svc, r.scheme())
-		})
-		if err != nil {
-			return fmt.Errorf("service %s: %w", desired.Name, err)
+		if err := r.applyService(ctx, c, build(c, kdbConfig)); err != nil {
+			return err
 		}
 	}
 	return nil

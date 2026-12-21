@@ -146,7 +146,11 @@ type ServiceSpec struct {
 
 	// Annotations are merged onto the generated Service, commonly used for
 	// cloud-provider LoadBalancer tuning (e.g.
-	// service.beta.kubernetes.io/aws-load-balancer-type).
+	// service.beta.kubernetes.io/aws-load-balancer-type). A key set here
+	// wins over another value, and is removed from the Service once it is
+	// removed here. The operator lists the keys it set in the Service's
+	// kividb.io/service-annotations annotation. Annotations not set here
+	// are left as they are.
 	// +optional
 	Annotations map[string]string `json:"annotations,omitempty"`
 }
