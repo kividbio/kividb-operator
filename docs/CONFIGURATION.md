@@ -1214,8 +1214,7 @@ spec:
       announceServices: [cache-0-0-public, cache-0-1-public]
   ```
 
-  Set the list when others can create Services in the namespace: whoever
-  can label one chooses the address a node announces. A pod whose Service
+  Set the list to say exactly which Services count. A pod whose Service
   is not listed announces its DNS name.
 - **Hostnames and IPv4 addresses** only.
 - **Everyone sees the outside address,** clients inside Kubernetes too,
