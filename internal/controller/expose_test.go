@@ -165,6 +165,16 @@ func TestExposuresOnlyListedServices(t *testing.T) {
 	if cond := exposureCondition(c, exp); cond.Reason != "AnnounceServiceProblem" || !strings.Contains(cond.Message, "lb-typo") {
 		t.Fatalf("condition %+v", cond)
 	}
+
+	// So is a listed Service without the label, or for another cluster's pod.
+	plain := announceService("plain", "s-0-0", 6379, nil, corev1.LoadBalancerIngress{IP: "20.0.0.5"})
+	plain.Labels = nil
+	r = shardedReconciler(t, plain,
+		announceService("other-cluster", "t-0-0", 6379, nil, corev1.LoadBalancerIngress{IP: "20.0.0.9"}))
+	exp = get("plain", "other-cluster")
+	if len(exp) != 2 || exp["service/plain"].problem == "" || exp["service/other-cluster"].problem == "" {
+		t.Fatalf("no label, other cluster: %+v", exp)
+	}
 }
 
 func TestMapAnnounceServiceToCluster(t *testing.T) {

@@ -1225,7 +1225,8 @@ spec:
 - **The operator never creates, changes or deletes these Services.** It
   reads them, and reconciles when one changes. Deleting one puts the
   pod's DNS name back.
-- **Condition `ExternallyAccessible`**, once any pod is exposed:
+- **Condition `ExternallyAccessible`**, once any pod is exposed or
+  `announceServices` is set:
 
   | Reason | Status | Means |
   |---|---|---|

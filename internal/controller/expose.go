@@ -82,6 +82,9 @@ func (r *KividbClusterReconciler) exposures(ctx context.Context, c *kividbv1alph
 	if err := r.List(ctx, &list, client.InNamespace(c.Namespace), client.MatchingLabels{AnnounceLabel: "true"}); err != nil {
 		return nil, err
 	}
+	// By name, so that a pod two Services expose is reported the same way
+	// on every pass.
+	sort.Slice(list.Items, func(i, j int) bool { return list.Items[i].Name < list.Items[j].Name })
 	pods := map[string]bool{}
 	for s := int32(0); s < shardCount(c); s++ {
 		for n := int32(0); n <= c.Spec.Replicas; n++ {
