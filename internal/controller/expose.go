@@ -60,8 +60,23 @@ func announceHost(addr string, clientPort int32) (string, error) {
 	return host, nil
 }
 
+// announceServices is the set of Service names spec.cluster.announceServices
+// lists, or nil when it is unset and every labelled Service counts.
+func announceServices(c *kividbv1alpha1.KividbCluster) map[string]bool {
+	if c.Spec.Cluster == nil || len(c.Spec.Cluster.AnnounceServices) == 0 {
+		return nil
+	}
+	names := map[string]bool{}
+	for _, n := range c.Spec.Cluster.AnnounceServices {
+		names[n] = true
+	}
+	return names
+}
+
 // exposures maps each of the cluster's pods that a user exposed to its
-// announced address.
+// announced address. A Service that spec.cluster.announceServices lists and
+// that exposes none of the pods is reported as a problem, under a key no pod
+// name can take ("service/<name>").
 func (r *KividbClusterReconciler) exposures(ctx context.Context, c *kividbv1alpha1.KividbCluster) (map[string]exposure, error) {
 	var list corev1.ServiceList
 	if err := r.List(ctx, &list, client.InNamespace(c.Namespace), client.MatchingLabels{AnnounceLabel: "true"}); err != nil {
@@ -75,12 +90,18 @@ func (r *KividbClusterReconciler) exposures(ctx context.Context, c *kividbv1alph
 	}
 	out := map[string]exposure{}
 	port := getPort(c)
+	listed := announceServices(c)
+	used := map[string]bool{}
 	for i := range list.Items {
 		svc := &list.Items[i]
+		if listed != nil && !listed[svc.Name] {
+			continue
+		}
 		pod := svc.Spec.Selector[podNameLabel]
 		if !pods[pod] {
 			continue // another cluster's pod, or no pod selector
 		}
+		used[svc.Name] = true
 		e := exposure{service: svc.Name}
 		hasPort := svc.Annotations[AnnounceAddressAnnotation] != ""
 		for _, p := range svc.Spec.Ports {
@@ -116,6 +137,12 @@ func (r *KividbClusterReconciler) exposures(ctx context.Context, c *kividbv1alph
 			e.address = ""
 		}
 		out[pod] = e
+	}
+	for name := range listed {
+		if !used[name] {
+			out["service/"+name] = exposure{service: name, problem: fmt.Sprintf(
+				"no Service %s, listed in spec.cluster.announceServices, has the label %s=true and selects one of the cluster's pods", name, AnnounceLabel)}
+		}
 	}
 	return out, nil
 }

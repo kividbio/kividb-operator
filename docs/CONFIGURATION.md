@@ -1201,6 +1201,22 @@ spec:
   so a Service that serves another port, or an annotation that names one,
   is refused. Engine 1.2 adds `cluster-announce-client-port`, a port for
   clients only, which would lift this; the operator does not use it yet.
+- **Which Services count.** By default, every Service in the cluster's
+  namespace that has the label and selects one of the cluster's pods. To
+  choose them by name, list them in `spec.cluster.announceServices`; the
+  operator then reads only those, and each still needs the label:
+
+  ```yaml
+  spec:
+    shards: 1
+    replicas: 1
+    cluster:
+      announceServices: [cache-0-0-public, cache-0-1-public]
+  ```
+
+  Set the list when others can create Services in the namespace: whoever
+  can label one chooses the address a node announces. A pod whose Service
+  is not listed announces its DNS name.
 - **Hostnames and IPv4 addresses** only.
 - **Everyone sees the outside address,** clients inside Kubernetes too,
   since a node announces one address. Inside clients then go through the
@@ -1217,7 +1233,7 @@ spec:
   | `AllPodsExposed` | True | every pod announces an outside address |
   | `PartiallyExposed` | False | some pods are not exposed: outside clients are sent to every node and cannot reach those |
   | `WaitingForAddress` | False | a Service has no load-balancer address yet |
-  | `AnnounceServiceProblem` | False | a Service serves the wrong port, its address cannot be announced, or two Services expose one pod |
+  | `AnnounceServiceProblem` | False | a Service serves the wrong port, its address cannot be announced, two Services expose one pod, or a Service in `announceServices` exposes no pod |
 
 ### `podAnnotations` / `podLabels`
 
