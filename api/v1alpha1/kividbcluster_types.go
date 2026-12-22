@@ -255,6 +255,14 @@ type ClusterModeSpec struct {
 	// generates one into the Secret <cluster>-bus.
 	// +optional
 	BusSecretRef *SecretKeyRef `json:"busSecretRef,omitempty"`
+
+	// AnnounceServices names the Services, in the cluster's namespace,
+	// whose address a node may announce to clients. Only these are read,
+	// and each still needs the label kividb.io/announce=true. Unset: every
+	// Service with that label which selects one of the cluster's pods.
+	// +optional
+	// +kubebuilder:validation:MinItems=1
+	AnnounceServices []string `json:"announceServices,omitempty"`
 }
 
 // KividbClusterSpec defines the desired state of a KividbCluster.

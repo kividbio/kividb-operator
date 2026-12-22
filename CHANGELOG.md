@@ -6,6 +6,16 @@ and versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **`spec.cluster.announceServices`: the Services a sharded cluster's
+  nodes may announce, by name.** With the list set, the operator reads the
+  address of those Services only; each still needs the label
+  `kividb.io/announce: "true"`. A listed Service that exposes none of the
+  cluster's pods is named in the `ExternallyAccessible` condition. Unset,
+  every labelled Service counts. Apply the new CRDs before `helm upgrade`:
+  Helm does not upgrade them.
+
 ### Fixed
 
 - **The operator no longer removes labels and annotations others put on

@@ -183,6 +183,10 @@ func (in *ClusterModeSpec) DeepCopyInto(out *ClusterModeSpec) {
 		out.BusSecretRef = new(SecretKeyRef)
 		*out.BusSecretRef = *in.BusSecretRef
 	}
+	if in.AnnounceServices != nil {
+		out.AnnounceServices = make([]string, len(in.AnnounceServices))
+		copy(out.AnnounceServices, in.AnnounceServices)
+	}
 }
 
 func (in *ClusterModeSpec) DeepCopy() *ClusterModeSpec {
