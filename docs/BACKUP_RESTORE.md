@@ -236,7 +236,7 @@ kind: KividbCluster
 metadata:
   name: my-cluster-restored
 spec:
-  image: docker.io/kividb/kividb:v1.3.0
+  image: docker.io/kividb/kividb:v1.3.1
   replicas: 1
   storage:
     size: 5Gi

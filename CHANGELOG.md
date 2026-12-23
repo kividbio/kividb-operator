@@ -6,6 +6,21 @@ and versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.3] - RELEASE_DATE
+
+The default engine is KiviDB **1.3.1**, for new clusters and for clusters
+that set no `spec.image`. Read the engine's
+[upgrade notes](https://github.com/kividbio/kividb/blob/v1.3.1/docs/releases/v1.3.1.md)
+first. Upgrading rolls every pod of a cluster that sets no `spec.image` or
+`spec.agentImage` once, in the normal ordered rollout, replicas first. A
+cluster that names its image keeps it. **Apply the new CRDs before
+`helm upgrade`:** Helm does not upgrade them.
+
+### Changed
+
+- **The default engine image is `docker.io/kividb/kividb:v1.3.1`** (it was
+  v1.3.0), and the default agent image is `kividb-operator-agent:0.7.3`.
+
 ### Added
 
 - **`spec.cluster.announceServices`: the Services a sharded cluster's
