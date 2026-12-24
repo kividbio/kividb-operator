@@ -11,7 +11,7 @@ and versioning follows [Semantic Versioning](https://semver.org/).
 The default engine is KiviDB **1.3.1**, for new clusters and for clusters
 that set no `spec.image`. Read the engine's
 [upgrade notes](https://github.com/kividbio/kividb/blob/v1.3.1/docs/releases/v1.3.1.md)
-first. Upgrading rolls every pod of a cluster that sets no `spec.image` or
+first: if a replica of a cluster was promoted on 1.3.0 or earlier while clients were writing, the notes say how to give the other replicas a full copy (delete the replica's volume claim and its pod, never the master's) before a failover. Upgrading rolls every pod of a cluster that sets no `spec.image` or
 `spec.agentImage` once, in the normal ordered rollout, replicas first. A
 cluster that names its image keeps it. **Apply the new CRDs before
 `helm upgrade`:** Helm does not upgrade them.
