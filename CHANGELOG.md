@@ -6,7 +6,7 @@ and versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.7.3] - RELEASE_DATE
+## [0.7.3] - 2026-12-27
 
 The default engine is KiviDB **1.3.1**, for new clusters and for clusters
 that set no `spec.image`. Read the engine's
