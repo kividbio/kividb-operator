@@ -6,6 +6,21 @@ and versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-30
+
+The default engine is KiviDB **1.3.2**, for new clusters and for clusters
+that set no `spec.image`. Read the engine's
+[upgrade notes](https://github.com/kividbio/kividb/blob/v1.3.2/docs/releases/v1.3.2.md)
+first: they say what to do before the upgrade if a pod has crashed on an
+earlier version and data is absent since. Upgrading rolls every pod of a
+cluster that sets no `spec.image` or `spec.agentImage` once, in the normal
+ordered rollout, replicas first. A cluster that names its image keeps it.
+
+### Changed
+
+- **The default engine image is `docker.io/kividb/kividb:v1.3.2`** (it was
+  v1.3.1), and the default agent image is `kividb-operator-agent:0.7.4`.
+
 ## [0.7.3] - 2026-12-27
 
 The default engine is KiviDB **1.3.1**, for new clusters and for clusters
