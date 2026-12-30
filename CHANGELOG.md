@@ -10,7 +10,7 @@ and versioning follows [Semantic Versioning](https://semver.org/).
 
 The default engine is KiviDB **1.3.2**, for new clusters and for clusters
 that set no `spec.image`. Read the engine's
-[upgrade notes](https://github.com/kividbio/kividb/blob/v1.3.2/docs/releases/v1.3.2.md)
+[upgrade notes](https://github.com/kividbio/kividb/releases/tag/v1.3.2)
 first: they say what to do before the upgrade if a pod has crashed on an
 earlier version and data is absent since. Upgrading rolls every pod of a
 cluster that sets no `spec.image` or `spec.agentImage` once, in the normal
