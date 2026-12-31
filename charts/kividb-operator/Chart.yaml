@@ -15,8 +15,8 @@ description: |
   failover via a per-pod agent sidecar, scheduled S3-compatible backups, and
   (optionally) a management web GUI.
 type: application
-version: 0.7.4
-appVersion: "0.7.4"
+version: 0.7.5
+appVersion: "0.7.5"
 kubeVersion: ">=1.25.0-0"
 home: https://github.com/kividbio/kividb-operator
 icon: https://raw.githubusercontent.com/kividbio/kividb-operator/master/cmd/gui/static/kividb-logo.png
@@ -57,7 +57,7 @@ annotations:
       url: https://raw.githubusercontent.com/kividbio/kividb-operator/master/assets/gui-light.png
   artifacthub.io/changes: |
     - kind: changed
-      description: "Default engine image docker.io/kividb/kividb:v1.3.2"
+      description: "Default engine image docker.io/kividb/kividb:v1.3.3"
   artifacthub.io/crds: |
     - kind: KividbCluster
       version: v1alpha1
@@ -90,7 +90,7 @@ annotations:
       metadata:
         name: kividb-sample
       spec:
-        image: docker.io/kividb/kividb:v1.3.2
+        image: docker.io/kividb/kividb:v1.3.3
         replicas: 2
         storage:
           size: 10Gi

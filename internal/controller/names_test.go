@@ -77,8 +77,8 @@ func TestDefaultImageConstants(t *testing.T) {
 	if !strings.HasPrefix(DefaultKividbImage, "docker.io/kividb/") {
 		t.Fatalf("DefaultKividbImage unexpected: %q", DefaultKividbImage)
 	}
-	if !strings.HasSuffix(DefaultKividbImage, ":v1.3.2") {
-		t.Fatalf("DefaultKividbImage must pin v1.3.2, got %q", DefaultKividbImage)
+	if !strings.HasSuffix(DefaultKividbImage, ":v1.3.3") {
+		t.Fatalf("DefaultKividbImage must pin v1.3.3, got %q", DefaultKividbImage)
 	}
 }
 
